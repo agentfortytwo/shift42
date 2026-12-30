@@ -145,17 +145,20 @@ void main() {
 
     testWidgets('rolls to the new value and settles on it', (tester) async {
       await tester.pumpWidget(number(14));
-      expect(find.text('14'), findsOneWidget);
+      expect(find.bySemanticsLabel('14'), findsOneWidget);
 
       await tester.pumpWidget(number(15));
       await tester.pump(const Duration(milliseconds: 100));
-      // Mid-roll both numbers are visible (odometer effect).
-      expect(find.text('15'), findsOneWidget);
-      expect(find.text('14'), findsOneWidget);
+      // Mid-roll both ones digits are visible (odometer effect), the
+      // unchanged tens digit exists exactly once.
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
 
       await tester.pumpAndSettle();
-      expect(find.text('15'), findsOneWidget);
-      expect(find.text('14'), findsNothing);
+      expect(find.bySemanticsLabel('15'), findsOneWidget);
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('4'), findsNothing);
 
       // Rapid repeated shifts end on the latest value.
       await tester.pumpWidget(number(16));
@@ -164,7 +167,89 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pumpWidget(number(18));
       await tester.pumpAndSettle();
-      expect(find.text('18'), findsOneWidget);
+      expect(find.bySemanticsLabel('18'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('8'), findsOneWidget);
+    });
+
+    testWidgets('15 -> 16 rolls only the ones digit', (tester) async {
+      await tester.pumpWidget(number(15));
+      await tester.pumpWidget(number(16));
+      await tester.pump(const Duration(milliseconds: 100));
+      // The tens "1" stands still: it is in the tree exactly once, not
+      // as an outgoing plus an incoming copy.
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('6'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('16'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('6'), findsOneWidget);
+      expect(find.text('5'), findsNothing);
+    });
+
+    testWidgets('19 -> 20 rolls both digits', (tester) async {
+      await tester.pumpWidget(number(19));
+      await tester.pumpWidget(number(20));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+      expect(find.text('9'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('20'), findsOneWidget);
+      expect(find.text('1'), findsNothing);
+      expect(find.text('9'), findsNothing);
+    });
+
+    testWidgets('150 -> 155 rolls only the ones digit (ERG)', (tester) async {
+      await tester.pumpWidget(number(150));
+      await tester.pumpWidget(number(155));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('1'), findsOneWidget);
+      // Tens "5" standing plus ones "5" rolling in.
+      expect(find.text('5'), findsNWidgets(2));
+      expect(find.text('0'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('155'), findsOneWidget);
+      expect(find.text('0'), findsNothing);
+    });
+
+    testWidgets('9 -> 10 rolls the new tens place in, 10 -> 9 out', (
+      tester,
+    ) async {
+      await tester.pumpWidget(number(9));
+      final width9 = tester.getSize(find.byType(RollingNumber)).width;
+
+      await tester.pumpWidget(number(10));
+      await tester.pump(const Duration(milliseconds: 100));
+      // New tens digit is rolling in, ones drum shows both digits.
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('9'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('10'), findsOneWidget);
+      final width10 = tester.getSize(find.byType(RollingNumber)).width;
+      expect(width10, greaterThan(width9));
+
+      await tester.pumpWidget(number(9));
+      await tester.pump(const Duration(milliseconds: 100));
+      // Tens digit is still there, rolling out to blank.
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+      expect(find.text('9'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.bySemanticsLabel('9'), findsOneWidget);
+      expect(find.text('1'), findsNothing);
+      expect(find.text('0'), findsNothing);
+      // Back to the single-digit width.
+      expect(tester.getSize(find.byType(RollingNumber)).width, width9);
     });
   });
 }

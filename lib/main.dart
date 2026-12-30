@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 13;
+const int appBuildNumber = 14;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -442,10 +442,14 @@ class _BigButtonState extends State<_BigButton> {
   }
 }
 
-/// Odometer-style rolling number: shifting up, the new value rolls in
-/// from below while the old one rolls out upward; shifting down is the
-/// reverse. Short duration and AnimatedSwitcher's interruption handling
-/// keep rapid repeated shifts from lagging behind.
+/// Odometer-style rolling number, one drum per decimal place like a
+/// mechanical counter: only digits that actually change roll (15 -> 16
+/// rolls just the ones drum, the tens digit stands still; 19 -> 20 rolls
+/// both). Counting up, new digits roll in from below; counting down,
+/// from above. A place that appears (9 -> 10) rolls in from blank, a
+/// place that disappears (10 -> 9) rolls out to blank before the number
+/// narrows. Rapid repeated changes interrupt the running roll, so the
+/// display never lags behind the current value.
 class RollingNumber extends StatefulWidget {
   const RollingNumber({super.key, required this.value, required this.style});
 
@@ -457,40 +461,204 @@ class RollingNumber extends StatefulWidget {
 }
 
 class _RollingNumberState extends State<RollingNumber> {
-  /// 1 = counting up (new value from below), -1 = counting down.
+  static const _rollDuration = Duration(milliseconds: 240);
+
+  /// 1 = counting up (new digits from below), -1 = counting down.
   int _direction = 1;
+
+  /// Number of digit drums currently shown. Grows immediately when the
+  /// value gains a place; shrinks only after the surplus leading drum
+  /// has rolled out to blank.
+  late int _places = _digitCount(widget.value);
+
+  /// False after the first build, so a drum that appears later (the
+  /// value gained a place) rolls in instead of just popping up, while
+  /// the initial value is shown standing still.
+  bool _firstBuild = true;
+
+  Timer? _shrinkTimer;
+
+  static int _digitCount(int value) => '${value.abs()}'.length;
 
   @override
   void didUpdateWidget(RollingNumber oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value) {
-      _direction = widget.value > oldWidget.value ? 1 : -1;
+    if (widget.value == oldWidget.value) return;
+    _direction = widget.value > oldWidget.value ? 1 : -1;
+    final digits = _digitCount(widget.value);
+    if (digits >= _places) {
+      _shrinkTimer?.cancel();
+      _places = digits;
+    } else {
+      // Keep the surplus drum(s) for now: they roll out to blank, then
+      // the number narrows to the new width.
+      _shrinkTimer?.cancel();
+      _shrinkTimer = Timer(
+        _rollDuration + const Duration(milliseconds: 20),
+        () {
+          if (!mounted) return;
+          setState(() => _places = _digitCount(widget.value));
+        },
+      );
     }
   }
 
   @override
+  void dispose() {
+    _shrinkTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final direction = _direction;
-    return ClipRect(
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 240),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeOutCubic,
-        transitionBuilder: (child, animation) {
-          final incoming = child.key == ValueKey<int>(widget.value);
-          final begin = (incoming ? direction : -direction).toDouble();
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: Offset(0, begin),
-              end: Offset.zero,
-            ).animate(animation),
-            child: child,
-          );
-        },
-        child: Text(
-          '${widget.value}',
-          key: ValueKey<int>(widget.value),
-          style: widget.style,
+    // Tabular figures keep every drum the same width, so the number
+    // never jumps sideways while digits roll.
+    final style = DefaultTextStyle.of(context).style.merge(widget.style);
+    final digitStyle = style.copyWith(
+      fontFeatures: [
+        ...?style.fontFeatures,
+        const FontFeature.tabularFigures(),
+      ],
+    );
+    final painter = TextPainter(
+      text: TextSpan(text: '0', style: digitStyle),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final digitSize = painter.size;
+    painter.dispose();
+
+    final digits = '${widget.value.abs()}'.padLeft(_places, ' ');
+    final animateIn = !_firstBuild;
+    _firstBuild = false;
+    return Semantics(
+      label: '${widget.value}',
+      child: ExcludeSemantics(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.value < 0) Text('-', style: digitStyle),
+            for (var i = 0; i < _places; i++)
+              _RollingDigit(
+                // Keyed by place (0 = ones) so each drum keeps its
+                // state when the number gains or loses a place.
+                key: ValueKey<int>(_places - 1 - i),
+                digit: digits[i] == ' ' ? '' : digits[i],
+                direction: _direction,
+                style: digitStyle,
+                size: digitSize,
+                animateIn: animateIn,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One drum of [RollingNumber]: rolls from the previous digit to the
+/// current one, or stands still when the digit does not change. An
+/// empty [digit] is a blank drum (a place that is appearing or
+/// disappearing).
+class _RollingDigit extends StatefulWidget {
+  const _RollingDigit({
+    super.key,
+    required this.digit,
+    required this.direction,
+    required this.style,
+    required this.size,
+    required this.animateIn,
+  });
+
+  final String digit;
+  final int direction;
+  final TextStyle style;
+  final Size size;
+  final bool animateIn;
+
+  @override
+  State<_RollingDigit> createState() => _RollingDigitState();
+}
+
+class _RollingDigitState extends State<_RollingDigit>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller =
+      AnimationController(
+        vsync: this,
+        duration: _RollingNumberState._rollDuration,
+      )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && _previous != null) {
+          setState(() => _previous = null);
+        }
+      });
+
+  late String _current = widget.digit;
+  String? _previous;
+  int _rollDirection = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animateIn) {
+      // A place that just appeared rolls in from blank.
+      _previous = '';
+      _rollDirection = widget.direction;
+      _controller.forward();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_RollingDigit oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.digit == _current) return;
+    // Interrupt any running roll: the drum rolls from the digit it was
+    // heading to straight to the new one, never queueing up.
+    _previous = _current;
+    _current = widget.digit;
+    _rollDirection = widget.direction;
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Widget _drum(String digit, double dy) {
+    return Transform.translate(
+      offset: Offset(0, dy),
+      child: SizedBox(
+        width: widget.size.width,
+        height: widget.size.height,
+        child: digit.isEmpty
+            ? null
+            : Center(child: Text(digit, style: widget.style)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final height = widget.size.height;
+    return SizedBox(
+      width: widget.size.width,
+      height: height,
+      child: ClipRect(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final t = Curves.easeOutCubic.transform(_controller.value);
+            return Stack(
+              children: [
+                if (_previous != null)
+                  _drum(_previous!, -_rollDirection * height * t),
+                _drum(
+                  _current,
+                  _previous == null ? 0 : _rollDirection * height * (1 - t),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
