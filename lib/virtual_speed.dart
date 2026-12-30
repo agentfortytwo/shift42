@@ -66,13 +66,22 @@ double virtualSpeedKmh({
     ) *
     3.6;
 
+/// Longest interval counted towards the session distance. After a data
+/// pause (connection hiccup, app backgrounded) the gap must not be
+/// counted in full at the old speed.
+const double maxDistanceDtSeconds = 5;
+
 /// Adds the distance covered at [speedKmh] over [dtSeconds] to
-/// [distanceKm]. Pure helper so the integration is unit-testable.
+/// [distanceKm], counting at most [maxDistanceDtSeconds] of the
+/// interval. Pure helper so the integration is unit-testable.
 double integrateDistanceKm(
   double distanceKm,
   double speedKmh,
   double dtSeconds,
 ) {
   if (speedKmh <= 0 || dtSeconds <= 0) return distanceKm;
-  return distanceKm + speedKmh * dtSeconds / 3600;
+  final counted = dtSeconds > maxDistanceDtSeconds
+      ? maxDistanceDtSeconds
+      : dtSeconds;
+  return distanceKm + speedKmh * counted / 3600;
 }

@@ -6,7 +6,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'trainer_controller.dart';
 
-const String appVersion = '1.2.0';
+/// Keep in sync with `version:` in pubspec.yaml (guarded by a test).
+const String appVersion = '1.3.0';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -159,20 +160,31 @@ class _StatusBar extends StatelessWidget {
           ),
           if (!c.connected && c.candidates.isNotEmpty) ...[
             const SizedBox(height: 4),
-            for (final device in c.candidates)
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.directions_bike),
-                  title: Text(
-                    device.name ?? device.rawName ?? 'Unknown trainer',
-                  ),
-                  subtitle: Text('Signal ${device.rssi ?? '–'} dBm'),
-                  trailing: const Icon(Icons.bluetooth),
-                  onTap: c.connecting
-                      ? null
-                      : () => unawaited(c.connectTo(device)),
-                ),
+            // Scrollable with a height cap so many nearby trainers
+            // cannot overflow the screen.
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: c.candidates.length,
+                itemBuilder: (context, index) {
+                  final device = c.candidates[index];
+                  return Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.directions_bike),
+                      title: Text(
+                        device.name ?? device.rawName ?? 'Unknown trainer',
+                      ),
+                      subtitle: Text('Signal ${device.rssi ?? '–'} dBm'),
+                      trailing: const Icon(Icons.bluetooth),
+                      onTap: c.connecting
+                          ? null
+                          : () => unawaited(c.connectTo(device)),
+                    ),
+                  );
+                },
               ),
+            ),
           ],
         ],
       ),
@@ -246,15 +258,22 @@ class _BigButtonState extends State<_BigButton> {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF161C26),
-      borderRadius: BorderRadius.circular(24),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: widget.onTap,
-        onLongPress: _startRepeat,
-        onTapUp: (_) => _stopRepeat(),
-        onTapCancel: _stopRepeat,
+    // GestureDetector (not InkWell) so the long-press end/cancel
+    // callbacks exist: the repeat must stop explicitly on release,
+    // tap callbacks alone are not guaranteed after a long press.
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onTap,
+      onLongPressStart: (_) => _startRepeat(),
+      onLongPressEnd: (_) => _stopRepeat(),
+      onLongPressCancel: _stopRepeat,
+      onTapUp: (_) => _stopRepeat(),
+      onTapCancel: _stopRepeat,
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFF161C26),
+          borderRadius: BorderRadius.circular(24),
+        ),
         child: Center(
           child: Text(
             widget.symbol,
@@ -548,9 +567,9 @@ class SettingsScreen extends StatelessWidget {
                 title: const Text('About'),
                 subtitle: const Text('Shift42 $appVersion'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const AboutScreen()),
-                ),
+                onTap: () => Navigator.of(
+                  context,
+                ).push(MaterialPageRoute(builder: (_) => const AboutScreen())),
               ),
             ],
           ),
@@ -572,9 +591,8 @@ Future<void> openExternalLink(BuildContext context, String url) async {
     opened = false;
   }
   if (!opened && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Could not open $url')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Could not open $url')));
   }
 }
 
@@ -668,8 +686,7 @@ class AboutScreen extends StatelessWidget {
             title: const Text('Website'),
             subtitle: const Text('agentfortytwo.com'),
             trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () =>
-                openExternalLink(context, 'https://agentfortytwo.com'),
+            onTap: () => openExternalLink(context, 'https://agentfortytwo.com'),
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -686,8 +703,10 @@ class AboutScreen extends StatelessWidget {
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.privacy_tip_outlined),
             title: const Text('Privacy Policy'),
-            subtitle: const Text('No data collected — everything stays '
-                'on your device'),
+            subtitle: const Text(
+              'No data collected — everything stays '
+              'on your device',
+            ),
             trailing: const Icon(Icons.open_in_new, size: 18),
             onTap: () => openExternalLink(
               context,

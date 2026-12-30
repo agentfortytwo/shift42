@@ -4,9 +4,7 @@ import 'package:shift42/main.dart';
 
 void main() {
   testWidgets('About screen shows name, version and links', (tester) async {
-    await tester.pumpWidget(
-      const MaterialApp(home: AboutScreen()),
-    );
+    await tester.pumpWidget(const MaterialApp(home: AboutScreen()));
     expect(find.text('Shift42'), findsOneWidget);
     expect(find.text('Version $appVersion'), findsOneWidget);
     expect(find.text('Made by AgentFortyTwo'), findsOneWidget);

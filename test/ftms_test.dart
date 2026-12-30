@@ -19,7 +19,7 @@ void main() {
     });
 
     test('simulation encodes grade, Crr and Cw', () {
-      // Grade 2.5 % -> 250 = 0x00FA, Crr 0.004 -> 40, Cw 0.32 -> 32.
+      // Grade 2.5 % -> 250 = 0x00FA, Crr 0.004 -> 40, Cw 0.20 -> 20.
       expect(setSimulationCommand(gradePercent: 2.5), [
         0x11,
         0x00,
@@ -27,7 +27,7 @@ void main() {
         0xFA,
         0x00,
         40,
-        32,
+        20,
       ]);
     });
 
@@ -40,7 +40,7 @@ void main() {
         0x0C,
         0xFE,
         40,
-        32,
+        20,
       ]);
     });
 

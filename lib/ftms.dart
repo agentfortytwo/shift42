@@ -20,11 +20,8 @@ const String controlPointUuid = '2AD9';
 /// Control point op codes we use.
 abstract final class FtmsOpcode {
   static const int requestControl = 0x00;
-  static const int reset = 0x01;
-  static const int setTargetResistanceLevel = 0x04;
   static const int setTargetPower = 0x05;
   static const int startOrResume = 0x07;
-  static const int stopOrPause = 0x08;
   static const int setIndoorBikeSimulation = 0x11;
 }
 
@@ -59,9 +56,6 @@ Uint8List requestControlCommand() => _bytes([FtmsOpcode.requestControl]);
 /// Start or Resume (0x07).
 Uint8List startOrResumeCommand() => _bytes([FtmsOpcode.startOrResume]);
 
-/// Reset (0x01).
-Uint8List resetCommand() => _bytes([FtmsOpcode.reset]);
-
 /// Set Target Power (0x05) for ERG mode: opcode + int16 LE watts.
 /// Watts are clamped to 0..2000 so a UI bug can never send nonsense.
 Uint8List setTargetPowerCommand(int watts) {
@@ -75,11 +69,15 @@ Uint8List setTargetPowerCommand(int watts) {
 /// + wind resistance coefficient uint8 (0.01 kg/m).
 ///
 /// Grade is clamped to -10..+16 % (the KICKR CORE 2 range).
+///
+/// The default wind resistance coefficient is 0.20 kg/m so the trainer
+/// resistance matches the virtual-speed physics in virtual_speed.dart:
+/// 0.5 * rho * CdA = 0.5 * 1.225 * 0.32 = 0.196 kg/m.
 Uint8List setSimulationCommand({
   required double gradePercent,
   double windSpeedMs = 0,
   double rollingResistance = 0.004,
-  double windResistance = 0.32,
+  double windResistance = 0.20,
 }) {
   final grade = gradePercent.clamp(-10.0, 16.0);
   final windRaw = (windSpeedMs * 1000).round().clamp(-32768, 32767);

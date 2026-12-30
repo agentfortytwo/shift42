@@ -11,6 +11,30 @@ import 'virtual_speed.dart' as vspeed;
 
 enum RideMode { gears, erg }
 
+const String _savedTrainerHint =
+    'Searching for your saved trainer… other trainers found are listed '
+    'below; tap one to connect to it instead.';
+
+/// Decides which candidate (if any) may be connected automatically.
+///
+/// If a trainer was used before ([lastDeviceId] stored), only that exact
+/// device auto-connects; other trainers found nearby (e.g. in a gym) are
+/// listed for a manual tap instead of being taken over. On first run,
+/// a single candidate or one with a clearly strongest signal (>= 10 dBm
+/// ahead) auto-connects. Returns the device id to connect, or null.
+String? autoConnectCandidateId({
+  required String? lastDeviceId,
+  required List<({String id, int rssi})> candidates,
+}) {
+  if (candidates.isEmpty) return null;
+  if (lastDeviceId != null) {
+    return candidates.any((c) => c.id == lastDeviceId) ? lastDeviceId : null;
+  }
+  final sorted = [...candidates]..sort((a, b) => b.rssi.compareTo(a.rssi));
+  if (sorted.length == 1) return sorted.first.id;
+  return sorted.first.rssi - sorted[1].rssi >= 10 ? sorted.first.id : null;
+}
+
 /// Owns the Bluetooth connection to the trainer and all ride state.
 ///
 /// The UI only reads state and calls intent methods (shift, setMode, ...);
@@ -64,7 +88,20 @@ class TrainerController extends ChangeNotifier {
   StreamSubscription<Uint8List>? _dataSub;
   StreamSubscription<Uint8List>? _responseSub;
   Timer? _candidateTimer;
+  Timer? _scanTimer;
   Timer? _ergDebounce;
+
+  /// Incremented for every connect attempt; stale attempts must not
+  /// touch state after a newer attempt (or a cleanup) took over.
+  int _connectGeneration = 0;
+
+  /// True once the BLE link is up during setup, so a disconnect event
+  /// before that (initial stream state) is not mistaken for a drop.
+  bool _linkEstablished = false;
+
+  /// Set when the link drops during setup; checked after each await so
+  /// setup fails fast instead of leaking listeners.
+  bool _setupAborted = false;
   DateTime _lastDataLog = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastSpeedUpdate;
   bool _userDisconnect = false;
@@ -87,6 +124,15 @@ class TrainerController extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    try {
+      await _init();
+    } catch (e) {
+      log('Startup failed: $e');
+      _setStatus('Startup failed. Restart the app or tap Reconnect.');
+    }
+  }
+
+  Future<void> _init() async {
     _prefs = await SharedPreferences.getInstance();
     mode = _prefs!.getString('mode') == 'erg' ? RideMode.erg : RideMode.gears;
     gear = (_prefs!.getInt('gear') ?? 12).clamp(1, 24);
@@ -125,7 +171,14 @@ class TrainerController extends ChangeNotifier {
       _setStatus('Bluetooth permission denied. Allow it, then tap Reconnect.');
       return;
     }
-    final availability = await UniversalBle.getBluetoothAvailabilityState();
+    final AvailabilityState availability;
+    try {
+      availability = await UniversalBle.getBluetoothAvailabilityState();
+    } catch (e) {
+      log('Bluetooth availability check failed: $e');
+      _setStatus('Bluetooth check failed. Tap Reconnect to try again.');
+      return;
+    }
     if (availability == AvailabilityState.poweredOff) {
       _setStatus('Bluetooth is off. Turn it on, then tap Reconnect.');
       return;
@@ -149,7 +202,23 @@ class TrainerController extends ChangeNotifier {
       scanning = false;
       log('Scan failed: $e');
       _setStatus('Scan failed: $e');
+      notifyListeners();
+      return;
     }
+    // Do not scan forever: after 30 s without an auto-connect, stop and
+    // tell the user what to do. Found candidates stay listed for a tap.
+    _scanTimer?.cancel();
+    _scanTimer = Timer(const Duration(seconds: 30), () {
+      _scanTimer = null;
+      if (!scanning || connecting || connected) return;
+      unawaited(_stopScan());
+      _setStatus(
+        candidates.isEmpty
+            ? 'No trainer found. Pedal to wake it, then tap Reconnect.'
+            : 'Tap your trainer to connect, or tap Reconnect to search '
+                  'again.',
+      );
+    });
     notifyListeners();
   }
 
@@ -177,24 +246,32 @@ class TrainerController extends ChangeNotifier {
     candidates.sort((a, b) => (b.rssi ?? -999).compareTo(a.rssi ?? -999));
     notifyListeners();
 
-    // Prefer the trainer we used last time, connect as soon as it appears.
     final lastId = _prefs?.getString('lastDeviceId');
-    if (lastId != null && device.deviceId == lastId) {
-      unawaited(connectTo(device));
+    if (lastId != null) {
+      // A saved trainer exists: auto-connect only that one, never a
+      // foreign trainer that happens to be nearby. Others stay listed
+      // for a manual tap.
+      if (device.deviceId == lastId) {
+        unawaited(connectTo(device));
+      } else if (status != _savedTrainerHint) {
+        _setStatus(_savedTrainerHint);
+      }
       return;
     }
-    // Otherwise collect candidates briefly, then decide.
+    // First run: collect candidates briefly, then decide.
     _candidateTimer ??= Timer(const Duration(milliseconds: 2500), () {
       _candidateTimer = null;
       if (!scanning || connecting || connected || candidates.isEmpty) return;
-      if (candidates.length == 1) {
-        unawaited(connectTo(candidates.first));
-        return;
-      }
-      final strongest = candidates.first.rssi ?? -999;
-      final second = candidates[1].rssi ?? -999;
-      if (strongest - second >= 10) {
-        unawaited(connectTo(candidates.first));
+      final targetId = autoConnectCandidateId(
+        lastDeviceId: null,
+        candidates: [
+          for (final d in candidates) (id: d.deviceId, rssi: d.rssi ?? -999),
+        ],
+      );
+      if (targetId != null) {
+        unawaited(
+          connectTo(candidates.firstWhere((d) => d.deviceId == targetId)),
+        );
       } else {
         _setStatus('Several trainers found. Tap yours to connect.');
       }
@@ -204,6 +281,8 @@ class TrainerController extends ChangeNotifier {
   Future<void> _stopScan() async {
     _candidateTimer?.cancel();
     _candidateTimer = null;
+    _scanTimer?.cancel();
+    _scanTimer = null;
     if (!scanning) return;
     scanning = false;
     try {
@@ -217,17 +296,44 @@ class TrainerController extends ChangeNotifier {
 
   Future<void> connectTo(BleDevice device) async {
     if (connecting || connected) return;
+    final generation = ++_connectGeneration;
     connecting = true;
     _userDisconnect = false;
+    _linkEstablished = false;
+    _setupAborted = false;
+    _device = device;
     deviceName = device.name ?? device.rawName ?? 'Trainer';
     _setStatus('Connecting to $deviceName…');
     await _stopScan();
+
+    void throwIfAborted() {
+      if (generation != _connectGeneration || _setupAborted) {
+        throw StateError('Connection lost during setup');
+      }
+    }
+
     try {
+      // Watch the link from the start: a drop during setup (after the
+      // link came up) aborts setup instead of leaking listeners. Events
+      // before the link is established are the stream's initial state.
+      _connectionSub = device.connectionStream.listen((isConnected) {
+        if (isConnected || generation != _connectGeneration) return;
+        if (connected) {
+          _onDisconnected();
+        } else if (_linkEstablished) {
+          _setupAborted = true;
+        }
+      });
+
       await device.connect(timeout: const Duration(seconds: 20));
-      _device = device;
+      _linkEstablished = true;
+      throwIfAborted();
       log('Connected to $deviceName [${device.deviceId}]');
 
-      final services = await device.discoverServices();
+      final services = await device.discoverServices().timeout(
+        const Duration(seconds: 10),
+      );
+      throwIfAborted();
       for (final service in services) {
         log(
           'Service ${service.uuid}: '
@@ -235,32 +341,34 @@ class TrainerController extends ChangeNotifier {
         );
       }
 
-      final feature = await device.getCharacteristic(
-        ftmsFeatureUuid,
-        service: ftmsServiceUuid,
+      final feature = await device
+          .getCharacteristic(ftmsFeatureUuid, service: ftmsServiceUuid)
+          .timeout(const Duration(seconds: 10));
+      final featureBytes = await feature.read().timeout(
+        const Duration(seconds: 10),
       );
-      final featureBytes = await feature.read();
+      throwIfAborted();
       log('FTMS feature flags: ${hexDump(featureBytes)}');
 
-      final dataChar = await device.getCharacteristic(
-        indoorBikeDataUuid,
-        service: ftmsServiceUuid,
-      );
-      _controlPoint = await device.getCharacteristic(
-        controlPointUuid,
-        service: ftmsServiceUuid,
-      );
+      final dataChar = await device
+          .getCharacteristic(indoorBikeDataUuid, service: ftmsServiceUuid)
+          .timeout(const Duration(seconds: 10));
+      _controlPoint = await device
+          .getCharacteristic(controlPointUuid, service: ftmsServiceUuid)
+          .timeout(const Duration(seconds: 10));
+      throwIfAborted();
 
       // Listen before subscribing so no early packet is missed.
       _dataSub = dataChar.onValueReceived.listen(_onIndoorBikeData);
       _responseSub = _controlPoint!.onValueReceived.listen(_onIndication);
-      await _controlPoint!.indications.subscribe();
-      await dataChar.notifications.subscribe();
+      await _controlPoint!.indications.subscribe().timeout(
+        const Duration(seconds: 10),
+      );
+      await dataChar.notifications.subscribe().timeout(
+        const Duration(seconds: 10),
+      );
+      throwIfAborted();
       log('Subscribed to Indoor Bike Data and Control Point indications');
-
-      _connectionSub = device.connectionStream.listen((isConnected) {
-        if (!isConnected && connected) _onDisconnected();
-      });
 
       connected = true;
       connecting = false;
@@ -272,15 +380,23 @@ class TrainerController extends ChangeNotifier {
       } catch (_) {}
       _setStatus('Connected to $deviceName');
 
-      await _sendCommand(requestControlCommand(), 'Request control');
-      await _sendCommand(startOrResumeCommand(), 'Start/resume');
+      _reportCommandResult(
+        await _sendCommand(requestControlCommand(), 'Request control'),
+        'request control',
+      );
+      _reportCommandResult(
+        await _sendCommand(startOrResumeCommand(), 'Start/resume'),
+        'start the trainer',
+      );
       await _applyCurrentMode();
     } catch (e) {
+      if (generation != _connectGeneration) return;
       log('Connect failed: $e');
-      connecting = false;
-      connected = false;
-      _device = null;
-      _controlPoint = null;
+      _cleanupConnection();
+      // Best effort: do not leave a half-open link behind.
+      try {
+        await device.disconnect().timeout(const Duration(seconds: 5));
+      } catch (_) {}
       _setStatus(
         'Connection failed. Pedal to wake the trainer, '
         'close Zwift/Wahoo apps, then tap Reconnect.',
@@ -289,19 +405,27 @@ class TrainerController extends ChangeNotifier {
     }
   }
 
-  void _onDisconnected() {
-    log('Trainer disconnected${_userDisconnect ? ' (by user)' : ''}');
+  /// Shared teardown for failed setup and lost connections: cancels all
+  /// per-connection listeners, releases the wakelock and clears live
+  /// data, so no stale "connected" state can survive.
+  void _cleanupConnection() {
     connected = false;
     connecting = false;
+    _linkEstablished = false;
+    _setupAborted = false;
     _device = null;
     _controlPoint = null;
+    deviceName = null;
     powerWatts = null;
     cadenceRpm = null;
     speedKmh = null;
     virtualSpeedKmh = null;
     _lastSpeedUpdate = null;
-    _pendingResponse?.complete(null);
+    if (_pendingResponse != null && !_pendingResponse!.isCompleted) {
+      _pendingResponse!.complete(null);
+    }
     _pendingResponse = null;
+    _pendingOpcode = null;
     unawaited(_dataSub?.cancel());
     unawaited(_responseSub?.cancel());
     unawaited(_connectionSub?.cancel());
@@ -311,6 +435,12 @@ class TrainerController extends ChangeNotifier {
     try {
       unawaited(WakelockPlus.disable());
     } catch (_) {}
+  }
+
+  void _onDisconnected() {
+    if (!connected && !connecting) return;
+    log('Trainer disconnected${_userDisconnect ? ' (by user)' : ''}');
+    _cleanupConnection();
     _setStatus(
       _userDisconnect
           ? 'Disconnected. Tap Reconnect to ride again.'
@@ -330,11 +460,13 @@ class TrainerController extends ChangeNotifier {
       ).timeout(const Duration(seconds: 3));
     } catch (_) {}
     try {
-      await _device!.disconnect();
+      await _device!.disconnect().timeout(const Duration(seconds: 5));
     } catch (e) {
       log('Disconnect failed: $e');
-      _onDisconnected();
     }
+    // The connection stream normally reports this; if it does not,
+    // clear the state here instead of staying "connected" forever.
+    if (connected) _onDisconnected();
   }
 
   Future<void> reconnect() async {
@@ -370,7 +502,9 @@ class TrainerController extends ChangeNotifier {
     virtualSpeedKmh = previous + (target - previous) * alpha;
     // Trapezoid over the smoothed speed; counts pedalling and downhill
     // coasting alike, only while connected (this method returns early
-    // when disconnected).
+    // when disconnected). The EMA uses the real dt (a long gap simply
+    // snaps the display to the current speed), while the distance
+    // integration caps dt so a data pause is not counted in full.
     distanceKm = vspeed.integrateDistanceKm(
       distanceKm,
       (previous + virtualSpeedKmh!) / 2,
@@ -437,7 +571,8 @@ class TrainerController extends ChangeNotifier {
     _pendingOpcode = command[0];
     log('Send $label: ${hexDump(command)}');
     try {
-      await controlPoint.write(command);
+      // A hanging write must not block the command queue forever.
+      await controlPoint.write(command).timeout(const Duration(seconds: 3));
     } catch (e) {
       log('Write failed for "$label": $e');
       if (!completer.isCompleted) completer.complete(null);
@@ -471,24 +606,52 @@ class TrainerController extends ChangeNotifier {
     return response;
   }
 
+  /// Makes command failures visible in the status line instead of only
+  /// in the log. The displayed gear/watts are not reverted (the trainer
+  /// state is unknown), but the status must not claim success. The next
+  /// successful command restores the plain "Connected to …" status.
+  void _reportCommandResult(ControlPointResponse? response, String what) {
+    if (!connected) return;
+    if (response?.isSuccess ?? false) {
+      if (status.startsWith('Trainer did not') ||
+          status.startsWith('Trainer refused')) {
+        _setStatus('Connected to $deviceName');
+      }
+      return;
+    }
+    // The control-not-permitted path already set its specific status.
+    if (status.startsWith('Trainer refused')) return;
+    log('Command failed: could not $what (response: $response)');
+    _setStatus(
+      'Trainer did not accept the change. Check the connection '
+      'and try again.',
+    );
+  }
+
   Future<void> _applyCurrentMode() async {
     if (!connected) return;
+    final ControlPointResponse? response;
+    final String what;
     if (resistanceOff) {
-      await _sendCommand(
+      what = 'turn resistance off';
+      response = await _sendCommand(
         setSimulationCommand(gradePercent: -5),
         'Resistance off (grade -5 %)',
       );
     } else if (mode == RideMode.gears) {
-      await _sendCommand(
+      what = 'change gear';
+      response = await _sendCommand(
         setSimulationCommand(gradePercent: currentGrade),
         'Gear $gear (grade ${currentGrade.toStringAsFixed(2)} %)',
       );
     } else {
-      await _sendCommand(
+      what = 'set ERG target';
+      response = await _sendCommand(
         setTargetPowerCommand(targetWatts),
         'ERG target $targetWatts W',
       );
     }
+    _reportCommandResult(response, what);
   }
 
   // ---------------------------------------------------------------- intents
@@ -528,6 +691,9 @@ class TrainerController extends ChangeNotifier {
 
   void resetDistance() {
     distanceKm = 0;
+    // Drop the time base so the interval before the reset is not
+    // counted into the fresh distance on the next data packet.
+    _lastSpeedUpdate = null;
     notifyListeners();
   }
 
@@ -577,6 +743,7 @@ class TrainerController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _candidateTimer?.cancel();
+    _scanTimer?.cancel();
     _ergDebounce?.cancel();
     unawaited(_scanSub?.cancel());
     unawaited(_availabilitySub?.cancel());
