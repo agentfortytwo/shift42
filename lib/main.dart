@@ -1,0 +1,516 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import 'trainer_controller.dart';
+
+const String appVersion = '1.0.0';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const Shift42App());
+}
+
+class Shift42App extends StatelessWidget {
+  const Shift42App({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Shift42',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF0B0E13),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFFFF7A1A),
+          surface: Color(0xFF161C26),
+        ),
+        useMaterial3: true,
+      ),
+      home: const HomeScreen(),
+    );
+  }
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final TrainerController _controller = TrainerController();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_controller.init());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        final c = _controller;
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text(
+              'Shift42',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.settings, size: 28),
+                tooltip: 'Settings',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SettingsScreen(controller: c),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            child: Column(
+              children: [
+                _StatusBar(controller: c),
+                const SizedBox(height: 8),
+                _ModeSwitch(controller: c),
+                Expanded(
+                  child: c.mode == RideMode.gears
+                      ? _GearsView(controller: c)
+                      : _ErgView(controller: c),
+                ),
+                _LiveData(controller: c),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: FilledButton.tonal(
+                      onPressed: c.connected && !c.resistanceOff
+                          ? c.turnResistanceOff
+                          : null,
+                      child: Text(
+                        c.resistanceOff
+                            ? 'Resistance off — shift to re-engage'
+                            : 'Resistance off',
+                        style: const TextStyle(fontSize: 18),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _StatusBar extends StatelessWidget {
+  const _StatusBar({required this.controller});
+
+  final TrainerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final color = c.connected
+        ? Colors.greenAccent
+        : (c.scanning || c.connecting)
+        ? Colors.amberAccent
+        : Colors.redAccent;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.circle, size: 14, color: color),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(c.status, style: const TextStyle(fontSize: 16)),
+              ),
+              if (c.connected)
+                TextButton(
+                  onPressed: () => unawaited(c.disconnect()),
+                  child: const Text('Disconnect'),
+                )
+              else if (!c.scanning && !c.connecting)
+                TextButton(
+                  onPressed: () => unawaited(c.reconnect()),
+                  child: const Text('Reconnect'),
+                ),
+            ],
+          ),
+          if (!c.connected && c.candidates.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            for (final device in c.candidates)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.directions_bike),
+                  title: Text(
+                    device.name ?? device.rawName ?? 'Unknown trainer',
+                  ),
+                  subtitle: Text('Signal ${device.rssi ?? '–'} dBm'),
+                  trailing: const Icon(Icons.bluetooth),
+                  onTap: c.connecting
+                      ? null
+                      : () => unawaited(c.connectTo(device)),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeSwitch extends StatelessWidget {
+  const _ModeSwitch({required this.controller});
+
+  final TrainerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return SegmentedButton<RideMode>(
+      segments: const [
+        ButtonSegment(
+          value: RideMode.gears,
+          label: Text('Gears', style: TextStyle(fontSize: 18)),
+          icon: Icon(Icons.swap_vert),
+        ),
+        ButtonSegment(
+          value: RideMode.erg,
+          label: Text('ERG', style: TextStyle(fontSize: 18)),
+          icon: Icon(Icons.bolt),
+        ),
+      ],
+      selected: {controller.mode},
+      onSelectionChanged: (selection) => controller.setMode(selection.first),
+    );
+  }
+}
+
+/// One huge tap area with a symbol; repeats while held when [repeat] is set.
+class _BigButton extends StatefulWidget {
+  const _BigButton({
+    required this.symbol,
+    required this.onTap,
+    this.repeat = false,
+  });
+
+  final String symbol;
+  final VoidCallback onTap;
+  final bool repeat;
+
+  @override
+  State<_BigButton> createState() => _BigButtonState();
+}
+
+class _BigButtonState extends State<_BigButton> {
+  Timer? _repeatTimer;
+
+  void _startRepeat() {
+    if (!widget.repeat) return;
+    _repeatTimer?.cancel();
+    _repeatTimer = Timer.periodic(const Duration(milliseconds: 150), (_) {
+      widget.onTap();
+    });
+  }
+
+  void _stopRepeat() {
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _stopRepeat();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFF161C26),
+      borderRadius: BorderRadius.circular(24),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: widget.onTap,
+        onLongPress: _startRepeat,
+        onTapUp: (_) => _stopRepeat(),
+        onTapCancel: _stopRepeat,
+        child: Center(
+          child: Text(
+            widget.symbol,
+            style: const TextStyle(
+              fontSize: 72,
+              fontWeight: FontWeight.w300,
+              color: Color(0xFFFF7A1A),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GearsView extends StatelessWidget {
+  const _GearsView({required this.controller});
+
+  final TrainerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _BigButton(symbol: '−', onTap: () => c.shift(-1)),
+          ),
+          Expanded(
+            flex: 2,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text(
+                  'GEAR',
+                  style: TextStyle(
+                    fontSize: 18,
+                    letterSpacing: 4,
+                    color: Colors.white60,
+                  ),
+                ),
+                FittedBox(
+                  child: Text(
+                    '${c.gear}',
+                    style: const TextStyle(
+                      fontSize: 160,
+                      fontWeight: FontWeight.w800,
+                      height: 1,
+                    ),
+                  ),
+                ),
+                Text(
+                  'of 24 · grade ${c.currentGrade.toStringAsFixed(1)} %',
+                  style: const TextStyle(fontSize: 16, color: Colors.white60),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _BigButton(symbol: '+', onTap: () => c.shift(1)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErgView extends StatelessWidget {
+  const _ErgView({required this.controller});
+
+  final TrainerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _BigButton(
+              symbol: '−',
+              repeat: true,
+              onTap: () => c.setTargetWatts(c.targetWatts - 5),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text(
+                  'TARGET',
+                  style: TextStyle(
+                    fontSize: 18,
+                    letterSpacing: 4,
+                    color: Colors.white60,
+                  ),
+                ),
+                FittedBox(
+                  child: Text(
+                    '${c.targetWatts}',
+                    style: const TextStyle(
+                      fontSize: 160,
+                      fontWeight: FontWeight.w800,
+                      height: 1,
+                    ),
+                  ),
+                ),
+                const Text(
+                  'watts · hold − / + for bigger jumps',
+                  style: TextStyle(fontSize: 16, color: Colors.white60),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _BigButton(
+              symbol: '+',
+              repeat: true,
+              onTap: () => c.setTargetWatts(c.targetWatts + 5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveData extends StatelessWidget {
+  const _LiveData({required this.controller});
+
+  final TrainerController controller;
+
+  String _format(double? value, int digits) =>
+      value == null ? '–' : value.toStringAsFixed(digits);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final items = [
+      ('${_format(c.powerWatts, 0)} W', 'power'),
+      ('${_format(c.cadenceRpm, 0)} rpm', 'cadence'),
+      ('${_format(c.speedKmh, 1)} km/h', 'speed'),
+    ];
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        for (final (value, label) in items)
+          Column(
+            children: [
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Text(label, style: const TextStyle(color: Colors.white60)),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key, required this.controller});
+
+  final TrainerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final c = controller;
+        return Scaffold(
+          appBar: AppBar(title: const Text('Settings')),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              const Text(
+                'Gear difficulty',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                'Grade change per gear step: '
+                '${c.difficulty.toStringAsFixed(2)} %',
+                style: const TextStyle(color: Colors.white60),
+              ),
+              Slider(
+                value: c.difficulty,
+                min: 0.3,
+                max: 1.2,
+                divisions: 18,
+                label: c.difficulty.toStringAsFixed(2),
+                onChanged: c.setDifficulty,
+              ),
+              const Divider(height: 32),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Diagnostics log',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy),
+                    tooltip: 'Copy log',
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: c.logText));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Log copied')),
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+              Container(
+                height: 320,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF161C26),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: SingleChildScrollView(
+                  reverse: true,
+                  child: SelectableText(
+                    c.logText.isEmpty ? '(empty)' : c.logText,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'Shift42 $appVersion — minimal gear shifter for FTMS smart '
+                'trainers. Not affiliated with Wahoo or Zwift.',
+                style: TextStyle(color: Colors.white60),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
