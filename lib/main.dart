@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 10;
+const int appBuildNumber = 11;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -242,6 +242,15 @@ class _StatusBar extends StatelessWidget {
                 ),
             ],
           ),
+          if (c.connected)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => unawaited(c.switchTrainer()),
+                icon: const Icon(Icons.swap_horiz, size: 18),
+                label: const Text('Switch trainer'),
+              ),
+            ),
           if (!c.connected && c.candidates.isNotEmpty) ...[
             const SizedBox(height: 4),
             // Scrollable with a height cap so many nearby trainers
@@ -529,9 +538,10 @@ class _LiveData extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         GestureDetector(
-          onLongPress: c.resetDistance,
+          onLongPress: c.resetSession,
           child: Text(
-            '${c.distanceKm.toStringAsFixed(1)} km · distance '
+            '${c.distanceKm.toStringAsFixed(1)} km · '
+            '${formatRideTime(c.rideTime)} · distance & time '
             '(long-press to reset)',
             style: const TextStyle(color: Colors.white60, fontSize: 16),
           ),
@@ -595,10 +605,43 @@ class SettingsScreen extends StatelessWidget {
                 onChanged: c.setRiderWeightKg,
               ),
               OutlinedButton(
-                onPressed: c.resetDistance,
+                onPressed: c.resetSession,
                 child: Text(
-                  'Reset distance (${c.distanceKm.toStringAsFixed(1)} km)',
+                  'Reset distance & time '
+                  '(${c.distanceKm.toStringAsFixed(1)} km · '
+                  '${formatRideTime(c.rideTime)})',
                 ),
+              ),
+              const Divider(height: 32),
+              const Text(
+                'Trainer',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                c.connected
+                    ? 'Connected to ${c.deviceName ?? 'trainer'}.'
+                    : c.savedTrainerName != null
+                    ? 'Saved trainer: ${c.savedTrainerName}. '
+                          'Shift42 reconnects to it automatically.'
+                    : 'No trainer saved yet.',
+                style: const TextStyle(color: Colors.white60),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: c.connecting
+                    ? null
+                    : () {
+                        Navigator.of(context).pop();
+                        unawaited(c.switchTrainer());
+                      },
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('Switch trainer'),
+              ),
+              const Text(
+                'Disconnects, forgets the saved trainer and shows all '
+                'trainers nearby — tap the one you want to ride. '
+                'Useful with two trainers in the house.',
+                style: TextStyle(color: Colors.white60),
               ),
               const Divider(height: 32),
               Row(

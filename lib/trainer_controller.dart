@@ -25,14 +25,28 @@ const String _savedTrainerHint =
 String? autoConnectCandidateId({
   required String? lastDeviceId,
   required List<({String id, int rssi})> candidates,
+  bool manualSelection = false,
 }) {
-  if (candidates.isEmpty) return null;
+  // "Switch trainer" scan: the user picks from the list, nothing
+  // auto-connects — not even a single or clearly strongest candidate.
+  if (manualSelection || candidates.isEmpty) return null;
   if (lastDeviceId != null) {
     return candidates.any((c) => c.id == lastDeviceId) ? lastDeviceId : null;
   }
   final sorted = [...candidates]..sort((a, b) => b.rssi.compareTo(a.rssi));
   if (sorted.length == 1) return sorted.first.id;
   return sorted.first.rssi - sorted[1].rssi >= 10 ? sorted.first.id : null;
+}
+
+/// Formats a ride duration as m:ss below one hour, h:mm:ss above.
+String formatRideTime(Duration duration) {
+  final totalSeconds = duration.inSeconds < 0 ? 0 : duration.inSeconds;
+  final hours = totalSeconds ~/ 3600;
+  final minutes = (totalSeconds % 3600) ~/ 60;
+  final seconds = totalSeconds % 60;
+  final ss = seconds.toString().padLeft(2, '0');
+  if (hours == 0) return '$minutes:$ss';
+  return '$hours:${minutes.toString().padLeft(2, '0')}:$ss';
 }
 
 /// Owns the Bluetooth connection to the trainer and all ride state.
@@ -76,6 +90,22 @@ class TrainerController extends ChangeNotifier {
   /// speed while connected. Starts at 0 on app launch, not persisted.
   double distanceKm = 0;
 
+  /// Accumulated ride time from finished running stretches. The timer
+  /// starts at the first power > 0 after connecting, keeps running
+  /// while coasting, pauses on disconnect and resumes on reconnect.
+  /// Not persisted; reset together with the distance.
+  Duration _rideTimeAccumulated = Duration.zero;
+  DateTime? _rideTimerStartedAt;
+  Timer? _rideTick;
+
+  bool get rideTimerRunning => _rideTimerStartedAt != null;
+
+  Duration get rideTime {
+    final startedAt = _rideTimerStartedAt;
+    if (startedAt == null) return _rideTimeAccumulated;
+    return _rideTimeAccumulated + DateTime.now().difference(startedAt);
+  }
+
   // --- Diagnostics ---
   final List<String> logLines = [];
 
@@ -105,6 +135,10 @@ class TrainerController extends ChangeNotifier {
   DateTime _lastDataLog = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastSpeedUpdate;
   bool _userDisconnect = false;
+
+  /// True during a "Switch trainer" scan: candidates are only listed,
+  /// nothing auto-connects until the user taps one.
+  bool _manualSelectionScan = false;
   bool _disposed = false;
 
   /// Serializes control point writes; each command waits for its indication.
@@ -161,7 +195,7 @@ class TrainerController extends ChangeNotifier {
 
   // ------------------------------------------------------------------ scan
 
-  Future<void> startScan() async {
+  Future<void> startScan({bool manualSelection = false}) async {
     if (scanning || connecting || connected) return;
     candidates = [];
     try {
@@ -191,7 +225,12 @@ class TrainerController extends ChangeNotifier {
       return;
     }
     scanning = true;
-    _setStatus('Searching for trainer… pedal to wake it up.');
+    _manualSelectionScan = manualSelection;
+    _setStatus(
+      manualSelection
+          ? 'Tap your trainer to connect.'
+          : 'Searching for trainer… pedal to wake it up.',
+    );
     log('Scan started');
     _scanSub ??= UniversalBle.scanStream.listen(_onScanResult);
     try {
@@ -246,6 +285,13 @@ class TrainerController extends ChangeNotifier {
     candidates.sort((a, b) => (b.rssi ?? -999).compareTo(a.rssi ?? -999));
     notifyListeners();
 
+    if (_manualSelectionScan) {
+      // Switch-trainer scan: list only, the user taps their trainer.
+      if (status != 'Tap your trainer to connect.') {
+        _setStatus('Tap your trainer to connect.');
+      }
+      return;
+    }
     final lastId = _prefs?.getString('lastDeviceId');
     if (lastId != null) {
       // A saved trainer exists: auto-connect only that one, never a
@@ -296,6 +342,7 @@ class TrainerController extends ChangeNotifier {
 
   Future<void> connectTo(BleDevice device) async {
     if (connecting || connected) return;
+    _manualSelectionScan = false;
     final generation = ++_connectGeneration;
     connecting = true;
     _userDisconnect = false;
@@ -421,6 +468,7 @@ class TrainerController extends ChangeNotifier {
     speedKmh = null;
     virtualSpeedKmh = null;
     _lastSpeedUpdate = null;
+    _pauseRideTimer();
     if (_pendingResponse != null && !_pendingResponse!.isCompleted) {
       _pendingResponse!.complete(null);
     }
@@ -474,6 +522,27 @@ class TrainerController extends ChangeNotifier {
     candidates = [];
     await startScan();
   }
+
+  /// For households with two trainers: disconnects, forgets the saved
+  /// trainer and scans with auto-connect suppressed, so the user can
+  /// tap the right trainer from the list in peace. The tapped trainer
+  /// becomes the new saved one (see [connectTo]).
+  Future<void> switchTrainer() async {
+    if (connecting) return;
+    log('Switch trainer requested');
+    if (connected) {
+      await disconnect();
+    } else if (scanning) {
+      await _stopScan();
+    }
+    await _prefs?.remove('lastDeviceId');
+    await _prefs?.remove('lastDeviceName');
+    candidates = [];
+    await startScan(manualSelection: true);
+  }
+
+  /// Name of the saved trainer, if any (for display in Settings).
+  String? get savedTrainerName => _prefs?.getString('lastDeviceName');
 
   /// Recomputes the smoothed virtual speed from live power, the
   /// effective grade and the rider weight (EMA, ~2.5 s time constant,
@@ -533,6 +602,7 @@ class TrainerController extends ChangeNotifier {
     if (parsed.powerWatts != null) powerWatts = parsed.powerWatts!.toDouble();
     if (parsed.cadenceRpm != null) cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
+    if (connected && (powerWatts ?? 0) > 0) _startRideTimer();
     _updateVirtualSpeed();
     final now = DateTime.now();
     if (now.difference(_lastDataLog) > const Duration(seconds: 5)) {
@@ -689,11 +759,39 @@ class TrainerController extends ChangeNotifier {
     unawaited(_applyCurrentMode());
   }
 
-  void resetDistance() {
+  void _startRideTimer() {
+    if (_rideTimerStartedAt != null) return;
+    _rideTimerStartedAt = DateTime.now();
+    log('Ride timer started');
+    // One rebuild per second so the displayed time counts up; no tick
+    // (and no rebuilds) while the timer is paused or not started.
+    _rideTick?.cancel();
+    _rideTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  void _pauseRideTimer() {
+    final startedAt = _rideTimerStartedAt;
+    if (startedAt == null) return;
+    _rideTimeAccumulated += DateTime.now().difference(startedAt);
+    _rideTimerStartedAt = null;
+    _rideTick?.cancel();
+    _rideTick = null;
+    log('Ride timer paused at ${formatRideTime(_rideTimeAccumulated)}');
+  }
+
+  /// Resets session distance and ride time together. If the timer is
+  /// running it restarts from zero immediately.
+  void resetSession() {
     distanceKm = 0;
     // Drop the time base so the interval before the reset is not
     // counted into the fresh distance on the next data packet.
     _lastSpeedUpdate = null;
+    _rideTimeAccumulated = Duration.zero;
+    if (_rideTimerStartedAt != null) {
+      _rideTimerStartedAt = DateTime.now();
+    }
     notifyListeners();
   }
 
@@ -745,6 +843,7 @@ class TrainerController extends ChangeNotifier {
     _candidateTimer?.cancel();
     _scanTimer?.cancel();
     _ergDebounce?.cancel();
+    _rideTick?.cancel();
     unawaited(_scanSub?.cancel());
     unawaited(_availabilitySub?.cancel());
     unawaited(_connectionSub?.cancel());

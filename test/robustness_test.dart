@@ -61,6 +61,35 @@ void main() {
       );
     });
 
+    test('manual selection (switch trainer) never auto-connects', () {
+      // Not the saved trainer, not a single candidate, not the
+      // clearly strongest one: the user taps from the list.
+      expect(
+        autoConnectCandidateId(
+          lastDeviceId: 'mine',
+          candidates: [(id: 'mine', rssi: -50)],
+          manualSelection: true,
+        ),
+        isNull,
+      );
+      expect(
+        autoConnectCandidateId(
+          lastDeviceId: null,
+          candidates: [(id: 'only', rssi: -40)],
+          manualSelection: true,
+        ),
+        isNull,
+      );
+      expect(
+        autoConnectCandidateId(
+          lastDeviceId: null,
+          candidates: [(id: 'a', rssi: -40), (id: 'b', rssi: -90)],
+          manualSelection: true,
+        ),
+        isNull,
+      );
+    });
+
     test('no candidates means no auto-connect', () {
       expect(
         autoConnectCandidateId(lastDeviceId: null, candidates: []),
@@ -86,9 +115,35 @@ void main() {
 
     test('reset then integrate starts from zero', () {
       var distance = integrateDistanceKm(0, 30, 5);
-      distance = 0; // resetDistance()
+      distance = 0; // resetSession()
       distance = integrateDistanceKm(distance, 30, 5);
       expect(distance, closeTo(30 * 5 / 3600, 1e-9));
+    });
+  });
+
+  group('formatRideTime', () {
+    test('m:ss below one hour', () {
+      expect(formatRideTime(Duration.zero), '0:00');
+      expect(formatRideTime(const Duration(seconds: 9)), '0:09');
+      expect(formatRideTime(const Duration(minutes: 32, seconds: 15)), '32:15');
+      expect(formatRideTime(const Duration(minutes: 59, seconds: 59)), '59:59');
+    });
+
+    test('h:mm:ss from one hour', () {
+      expect(formatRideTime(const Duration(hours: 1)), '1:00:00');
+      expect(
+        formatRideTime(const Duration(hours: 1, minutes: 2, seconds: 3)),
+        '1:02:03',
+      );
+      expect(
+        formatRideTime(const Duration(hours: 12, minutes: 34, seconds: 56)),
+        '12:34:56',
+      );
+    });
+
+    test('sub-second and negative durations clamp to whole seconds', () {
+      expect(formatRideTime(const Duration(milliseconds: 1999)), '0:01');
+      expect(formatRideTime(const Duration(seconds: -5)), '0:00');
     });
   });
 
