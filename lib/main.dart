@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 8;
+const int appBuildNumber = 9;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();

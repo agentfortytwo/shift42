@@ -13,9 +13,10 @@ void main() {
     expect(find.textContaining('Michael Jordan'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Made by AgentFortyTwo'), 100);
     expect(find.text('Made by AgentFortyTwo'), findsOneWidget);
-    expect(find.text('Website'), findsOneWidget);
-    expect(find.text('GitHub / Support'), findsOneWidget);
-    expect(find.text('Privacy Policy'), findsOneWidget);
+    for (final link in ['Website', 'GitHub / Support', 'Privacy Policy']) {
+      await tester.scrollUntilVisible(find.text(link), 100);
+      expect(find.text(link), findsOneWidget);
+    }
     await tester.scrollUntilVisible(
       find.text('Not affiliated with Wahoo or Zwift.'),
       100,
