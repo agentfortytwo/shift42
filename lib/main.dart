@@ -2,10 +2,11 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'trainer_controller.dart';
 
-const String appVersion = '1.1.0';
+const String appVersion = '1.2.0';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -540,16 +541,174 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
-              const Text(
-                'Shift42 $appVersion — minimal gear shifter for FTMS smart '
-                'trainers. Not affiliated with Wahoo or Zwift.',
-                style: TextStyle(color: Colors.white60),
+              const Divider(height: 32),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.info_outline),
+                title: const Text('About'),
+                subtitle: const Text('Shift42 $appVersion'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const AboutScreen()),
+                ),
               ),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+/// Opens [url] in the external browser; shows a snackbar on failure.
+Future<void> openExternalLink(BuildContext context, String url) async {
+  var opened = false;
+  try {
+    opened = await launchUrl(
+      Uri.parse(url),
+      mode: LaunchMode.externalApplication,
+    );
+  } catch (_) {
+    opened = false;
+  }
+  if (!opened && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not open $url')),
+    );
+  }
+}
+
+/// Orange double-chevron mark matching the app icon, drawn with widgets so
+/// no binary asset is needed.
+class Shift42Mark extends StatelessWidget {
+  const Shift42Mark({super.key, this.size = 96});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: const Color(0xFF161C26),
+        borderRadius: BorderRadius.circular(size * 0.22),
+      ),
+      child: CustomPaint(painter: _ChevronPainter()),
+    );
+  }
+}
+
+class _ChevronPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFFF7A1A)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.11
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (final dx in [0.30, 0.52]) {
+      final path = Path()
+        ..moveTo(size.width * dx, size.height * 0.28)
+        ..lineTo(size.width * (dx + 0.20), size.height * 0.50)
+        ..lineTo(size.width * dx, size.height * 0.72);
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class AboutScreen extends StatelessWidget {
+  const AboutScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('About')),
+      body: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const Center(child: Shift42Mark()),
+          const SizedBox(height: 20),
+          const Center(
+            child: Text(
+              'Shift42',
+              style: TextStyle(fontSize: 32, fontWeight: FontWeight.w800),
+            ),
+          ),
+          const Center(
+            child: Text(
+              'Version $appVersion',
+              style: TextStyle(color: Colors.white60),
+            ),
+          ),
+          const SizedBox(height: 20),
+          const Text(
+            'Minimal gear shifter for FTMS smart trainers — 24 virtual '
+            'gears and ERG mode over Bluetooth. No account, no '
+            'subscription, nothing else.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+          const SizedBox(height: 12),
+          Center(
+            child: TextButton(
+              onPressed: () =>
+                  openExternalLink(context, 'https://agentfortytwo.com'),
+              child: const Text('Made by AgentFortyTwo'),
+            ),
+          ),
+          const Divider(height: 40),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.language),
+            title: const Text('Website'),
+            subtitle: const Text('agentfortytwo.com'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () =>
+                openExternalLink(context, 'https://agentfortytwo.com'),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.support_outlined),
+            title: const Text('GitHub / Support'),
+            subtitle: const Text('github.com/agentfortytwo/shift42'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => openExternalLink(
+              context,
+              'https://github.com/agentfortytwo/shift42/issues',
+            ),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.privacy_tip_outlined),
+            title: const Text('Privacy Policy'),
+            subtitle: const Text('No data collected — everything stays '
+                'on your device'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => openExternalLink(
+              context,
+              'https://github.com/agentfortytwo/shift42/blob/main/'
+              'PRIVACY.md',
+            ),
+          ),
+          const Divider(height: 40),
+          const Text(
+            'Not affiliated with Wahoo or Zwift.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white60),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '© 2026 AgentFortyTwo. All rights reserved.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white60),
+          ),
+        ],
+      ),
     );
   }
 }

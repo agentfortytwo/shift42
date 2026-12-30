@@ -68,6 +68,10 @@ flutter analyze
 flutter test
 ```
 
+## Privacy
+
+Shift42 collects no data; everything stays on your device. See [PRIVACY.md](PRIVACY.md).
+
 ## License
 
 All rights reserved.
