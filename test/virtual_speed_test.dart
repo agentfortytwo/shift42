@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shift42/trainer_controller.dart';
 import 'package:shift42/virtual_speed.dart';
 
 void main() {
@@ -103,6 +104,79 @@ void main() {
         riderWeightKg: 75,
       );
       expect(kmh, lessThanOrEqualTo(108));
+    });
+  });
+
+  group('controller virtual speed (flat road)', () {
+    // A connected controller whose speed display has settled on the
+    // given power. setRiderWeightKg triggers the speed recompute.
+    TrainerController settled({
+      required double watts,
+      int gear = 12,
+      RideMode mode = RideMode.gears,
+      bool resistanceOff = false,
+    }) {
+      final c = TrainerController()
+        ..connected = true
+        ..gear = gear
+        ..mode = mode
+        ..resistanceOff = resistanceOff
+        ..powerWatts = watts
+        ..riderWeightKg = 75;
+      c.setRiderWeightKg(75);
+      return c;
+    }
+
+    test('same watts, same speed in gear 1, 12, 24, ERG and Off', () {
+      final speeds = [
+        settled(watts: 200, gear: 1).virtualSpeedKmh,
+        settled(watts: 200, gear: 12).virtualSpeedKmh,
+        settled(watts: 200, gear: 24).virtualSpeedKmh,
+        settled(watts: 200, mode: RideMode.erg).virtualSpeedKmh,
+        settled(watts: 200, resistanceOff: true).virtualSpeedKmh,
+      ];
+      for (final speed in speeds) {
+        expect(speed, closeTo(33.9, 0.5));
+        expect(speed, speeds.first);
+      }
+    });
+
+    test('shifting at constant watts does not change the speed', () async {
+      final c = settled(watts: 200, gear: 12);
+      final before = c.virtualSpeedKmh;
+      c.shift(5);
+      expect(c.virtualSpeedKmh, before);
+      c.shift(-10);
+      expect(c.virtualSpeedKmh, before);
+      c.turnResistanceOff();
+      expect(c.virtualSpeedKmh, before);
+      // Let the queued (failing, no trainer) commands finish before
+      // disposing, so their status update does not hit a disposed
+      // controller.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      c.dispose();
+    });
+
+    test('0 W is standstill in every gear and Off, distance frozen', () async {
+      for (final gear in [1, 12, 24]) {
+        final c = settled(watts: 0, gear: gear)..distanceKm = 1.5;
+        expect(c.virtualSpeedKmh, 0, reason: 'gear $gear');
+        // Repeated updates over real time must not count kilometres.
+        for (var i = 0; i < 3; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          c.setRiderWeightKg(75);
+        }
+        expect(c.virtualSpeedKmh, 0, reason: 'gear $gear');
+        expect(c.distanceKm, 1.5, reason: 'gear $gear');
+        c.dispose();
+      }
+      final off = settled(watts: 0, resistanceOff: true)..distanceKm = 1.5;
+      expect(off.virtualSpeedKmh, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      off.setRiderWeightKg(75);
+      expect(off.virtualSpeedKmh, 0);
+      expect(off.distanceKm, 1.5);
+      off.dispose();
     });
   });
 }

@@ -175,14 +175,10 @@ class TrainerController extends ChangeNotifier {
   bool get hasPlainConnectedStatus =>
       connected && status == 'Connected to $deviceName';
 
+  /// Simulation grade the trainer is set to for the current gear. This
+  /// is resistance, not a road: the virtual speed is always calculated
+  /// on a flat road (see [_updateVirtualSpeed]).
   double get currentGrade => gradeForGear(gear, difficulty);
-
-  /// Grade the virtual speed calculation uses: resistance-off counts as
-  /// -5 % downhill, ERG as flat road, gears as the current gear grade.
-  double get effectiveGradePercent {
-    if (resistanceOff) return -5;
-    return mode == RideMode.erg ? 0 : currentGrade;
-  }
 
   Future<void> init() async {
     try {
@@ -609,9 +605,16 @@ class TrainerController extends ChangeNotifier {
     setTrainerAliasFor(id, alias);
   }
 
-  /// Recomputes the smoothed virtual speed from live power, the
-  /// effective grade and the rider weight (EMA, ~2.5 s time constant,
-  /// so power spikes do not make the display jump).
+  /// Recomputes the smoothed virtual speed from live power and rider
+  /// weight on a flat road (EMA, ~2.5 s time constant, so power spikes
+  /// do not make the display jump).
+  ///
+  /// The gear is resistance, not terrain: like in Zwift, shifting must
+  /// not change the speed calculation itself, only the watts the rider
+  /// produces. There is no virtual route here, so the road grade is
+  /// always 0 — in gears, ERG and resistance-off alike. That also means
+  /// 0 W is standstill everywhere, so the session distance never counts
+  /// up without pedalling.
   void _updateVirtualSpeed() {
     if (!connected) {
       virtualSpeedKmh = null;
@@ -620,7 +623,7 @@ class TrainerController extends ChangeNotifier {
     }
     final target = vspeed.virtualSpeedKmh(
       powerWatts: powerWatts ?? 0,
-      gradePercent: effectiveGradePercent,
+      gradePercent: 0,
       riderWeightKg: riderWeightKg,
     );
     final now = DateTime.now();
@@ -634,9 +637,9 @@ class TrainerController extends ChangeNotifier {
     final alpha = 1 - math.exp(-dtSeconds / 2.5);
     final previous = virtualSpeedKmh!;
     virtualSpeedKmh = previous + (target - previous) * alpha;
-    // Trapezoid over the smoothed speed; counts pedalling and downhill
-    // coasting alike, only while connected (this method returns early
-    // when disconnected). The EMA uses the real dt (a long gap simply
+    // Trapezoid over the smoothed speed, only while connected (this
+    // method returns early when disconnected). The EMA uses the real
+    // dt (a long gap simply
     // snaps the display to the current speed), while the distance
     // integration caps dt so a data pause is not counted in full.
     distanceKm = vspeed.integrateDistanceKm(

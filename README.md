@@ -16,7 +16,9 @@ Machine Service (FTMS) should work.
   cadence, like shifting on a real bike.
 - **ERG mode**: set a target power in watts; the trainer holds it.
 - Live power and cadence from the trainer, plus a virtual road speed
-  calculated from power, grade and rider weight (Settings), like Zwift.
+  calculated from power and rider weight (Settings) on a flat road, like
+  Zwift: the gear is resistance, not terrain, so shifting changes the
+  speed only through the watts you produce, and 0 W means standstill.
   The trainer's flywheel speed does not react to virtual gear changes,
   so it is not shown.
 - Session distance and ride time, integrated from the virtual speed;

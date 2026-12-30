@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App background (#0B0E13, same as the Flutter scaffold and the
+         animated splash), so the native launch screen is dark instead
+         of flashing white before the app draws its first frame. -->
+    <color name="launch_background">#0B0E13</color>
+</resources>

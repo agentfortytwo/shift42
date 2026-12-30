@@ -1072,9 +1072,10 @@ class SettingsScreen extends StatelessWidget {
               ),
               Text(
                 '${c.riderWeightKg.toStringAsFixed(0)} kg — used to '
-                'calculate the virtual speed from your power and the '
-                'current grade, like Zwift. The trainer itself only '
-                'measures power and cadence.',
+                'calculate the virtual speed from your power on a flat '
+                'road, like Zwift. Shifting changes your watts, not the '
+                'road. The trainer itself only measures power and '
+                'cadence.',
                 style: const TextStyle(color: Colors.white60),
               ),
               Slider(
