@@ -131,6 +131,67 @@ void main() {
     });
   });
 
+  group('GearsView / ErgView layout', () {
+    // Narrow Android width: the big number must stay centred between
+    // the buttons with a visible gap on both sides, never touching
+    // the + button.
+    Future<void> pumpNarrow(WidgetTester tester, Widget view) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SizedBox(height: 320, child: view)),
+        ),
+      );
+    }
+
+    void expectCentredWithGap(WidgetTester tester) {
+      final number = tester.getRect(find.byType(RollingNumber));
+      final minus = tester.getRect(
+        find.ancestor(
+          of: find.text('−'),
+          matching: find.byType(GestureDetector),
+        ),
+      );
+      final plus = tester.getRect(
+        find.ancestor(
+          of: find.text('+'),
+          matching: find.byType(GestureDetector),
+        ),
+      );
+      // Centre of the middle column of the 360-wide row.
+      expect(number.center.dx, closeTo(180, 1));
+      expect(number.left - minus.right, greaterThanOrEqualTo(8));
+      expect(plus.left - number.right, greaterThanOrEqualTo(8));
+      // Equal gaps: the number is not pushed to one side.
+      expect(
+        (number.left - minus.right) - (plus.left - number.right),
+        closeTo(0, 1),
+      );
+    }
+
+    testWidgets('gear 24 is centred with a gap to both buttons', (
+      tester,
+    ) async {
+      final c = TrainerController()..gear = 24;
+      await pumpNarrow(tester, GearsView(controller: c));
+      expectCentredWithGap(tester);
+    });
+
+    testWidgets('single-digit gear is centred too', (tester) async {
+      final c = TrainerController()..gear = 9;
+      await pumpNarrow(tester, GearsView(controller: c));
+      expectCentredWithGap(tester);
+    });
+
+    testWidgets('ERG 1000 watts is centred with a gap', (tester) async {
+      final c = TrainerController()..targetWatts = 1000;
+      await pumpNarrow(tester, ErgView(controller: c));
+      expectCentredWithGap(tester);
+    });
+  });
+
   group('RollingNumber', () {
     Widget number(int value) => MaterialApp(
       home: Scaffold(

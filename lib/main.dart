@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 14;
+const int appBuildNumber = 15;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -95,8 +95,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ModeSwitch(controller: c),
                     Expanded(
                       child: c.mode == RideMode.gears
-                          ? _GearsView(controller: c)
-                          : _ErgView(controller: c),
+                          ? GearsView(controller: c)
+                          : ErgView(controller: c),
                     ),
                     DataPanel(controller: c),
                     const SizedBox(height: 12),
@@ -665,8 +665,36 @@ class _RollingDigitState extends State<_RollingDigit>
   }
 }
 
-class _GearsView extends StatelessWidget {
-  const _GearsView({required this.controller});
+/// The big gear / target-watts number, centred between the − and +
+/// buttons. The horizontal padding guarantees a visible gap to both
+/// buttons, and [BoxFit.scaleDown] only ever shrinks the number to
+/// fit narrow displays — it never scales it up into the buttons.
+class _BigRollingNumber extends StatelessWidget {
+  const _BigRollingNumber({required this.value});
+
+  final int value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: RollingNumber(
+          value: value,
+          style: const TextStyle(
+            fontSize: 120,
+            fontWeight: FontWeight.w800,
+            height: 1,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class GearsView extends StatelessWidget {
+  const GearsView({super.key, required this.controller});
 
   final TrainerController controller;
 
@@ -694,16 +722,7 @@ class _GearsView extends StatelessWidget {
                     color: Colors.white60,
                   ),
                 ),
-                FittedBox(
-                  child: RollingNumber(
-                    value: c.gear,
-                    style: const TextStyle(
-                      fontSize: 160,
-                      fontWeight: FontWeight.w800,
-                      height: 1,
-                    ),
-                  ),
-                ),
+                _BigRollingNumber(value: c.gear),
                 Text(
                   'of 24 · grade ${c.currentGrade.toStringAsFixed(1)} %',
                   style: const TextStyle(fontSize: 16, color: Colors.white60),
@@ -720,8 +739,8 @@ class _GearsView extends StatelessWidget {
   }
 }
 
-class _ErgView extends StatelessWidget {
-  const _ErgView({required this.controller});
+class ErgView extends StatelessWidget {
+  const ErgView({super.key, required this.controller});
 
   final TrainerController controller;
 
@@ -753,16 +772,7 @@ class _ErgView extends StatelessWidget {
                     color: Colors.white60,
                   ),
                 ),
-                FittedBox(
-                  child: RollingNumber(
-                    value: c.targetWatts,
-                    style: const TextStyle(
-                      fontSize: 160,
-                      fontWeight: FontWeight.w800,
-                      height: 1,
-                    ),
-                  ),
-                ),
+                _BigRollingNumber(value: c.targetWatts),
                 const Text(
                   'watts · hold − / + for bigger jumps',
                   style: TextStyle(fontSize: 16, color: Colors.white60),
