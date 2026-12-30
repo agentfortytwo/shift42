@@ -4,23 +4,33 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   android:
     name: Analyze, test, build Android debug APK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: 3.50.4
           channel: stable
           cache: true
       - name: Regenerate binary files (gradle wrapper, icons)
         run: dart run tool/bootstrap.dart
       - run: flutter pub get
+      - name: Check formatting
+        run: dart format --set-exit-if-changed lib test tool
       - run: flutter analyze
       - run: flutter test
       - run: flutter build apk --debug
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: shift42-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
@@ -29,9 +39,10 @@ jobs:
     name: Build iOS (no codesign)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: 3.50.4
           channel: stable
           cache: true
       - name: Regenerate binary files (gradle wrapper, icons)
