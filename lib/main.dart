@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -10,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 9;
+const int appBuildNumber = 10;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,55 +68,135 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: _controller,
       builder: (context, _) {
         final c = _controller;
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text(
-              'Shift42',
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.settings, size: 28),
-                tooltip: 'Settings',
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => SettingsScreen(controller: c),
-                  ),
+        return Stack(
+          children: [
+            Scaffold(
+              appBar: AppBar(
+                title: const Text(
+                  'Shift42',
+                  style: TextStyle(fontWeight: FontWeight.w800),
                 ),
-              ),
-            ],
-          ),
-          body: SafeArea(
-            child: Column(
-              children: [
-                _StatusBar(controller: c),
-                const SizedBox(height: 8),
-                _ModeSwitch(controller: c),
-                Expanded(
-                  child: c.mode == RideMode.gears
-                      ? _GearsView(controller: c)
-                      : _ErgView(controller: c),
-                ),
-                _LiveData(controller: c),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 56,
-                    child: FilledButton.tonal(
-                      onPressed: c.connected && !c.resistanceOff
-                          ? c.turnResistanceOff
-                          : null,
-                      child: Text(
-                        c.resistanceOff
-                            ? 'Resistance off — shift to re-engage'
-                            : 'Resistance off',
-                        style: const TextStyle(fontSize: 18),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.settings, size: 28),
+                    tooltip: 'Settings',
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => SettingsScreen(controller: c),
                       ),
                     ),
                   ),
+                ],
+              ),
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    _StatusBar(controller: c),
+                    const SizedBox(height: 8),
+                    _ModeSwitch(controller: c),
+                    Expanded(
+                      child: c.mode == RideMode.gears
+                          ? _GearsView(controller: c)
+                          : _ErgView(controller: c),
+                    ),
+                    _LiveData(controller: c),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: 56,
+                        child: FilledButton.tonal(
+                          onPressed: c.connected && !c.resistanceOff
+                              ? c.turnResistanceOff
+                              : null,
+                          child: Text(
+                            c.resistanceOff
+                                ? 'Resistance off — shift to re-engage'
+                                : 'Resistance off',
+                            style: const TextStyle(fontSize: 18),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
+            ),
+            const SplashOverlay(),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Brief start animation over the home screen: the app-icon logo fades
+/// in with a slight zoom, the upper chevron "clicks" twice like shifting
+/// up twice, then everything fades into the main screen. Trainer scan
+/// runs behind it; a tap skips straight to the fade-out.
+class SplashOverlay extends StatefulWidget {
+  const SplashOverlay({super.key});
+
+  @override
+  State<SplashOverlay> createState() => _SplashOverlayState();
+}
+
+class _SplashOverlayState extends State<SplashOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1900),
+  )..forward();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double _phase(double t, double start, double end) =>
+      ((t - start) / (end - start)).clamp(0.0, 1.0);
+
+  /// Smooth bump peaking at [center] — one chevron "click".
+  double _click(double t, double center) {
+    final x = (t - center) / 0.07;
+    if (x.abs() >= 1) return 0;
+    return math.sin((1 - x.abs()) * math.pi / 2);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value;
+        if (t >= 1) return const SizedBox.shrink();
+        final fadeIn = Curves.easeOut.transform(_phase(t, 0, 0.35));
+        final fadeOut = 1 - Curves.easeIn.transform(_phase(t, 0.85, 1));
+        final scale =
+            0.88 + 0.12 * Curves.easeOut.transform(_phase(t, 0, 0.45));
+        final press = math.max(_click(t, 0.55), _click(t, 0.72));
+        return GestureDetector(
+          onTap: () {
+            if (_controller.value < 0.85) {
+              _controller.animateTo(
+                1,
+                duration: const Duration(milliseconds: 250),
+              );
+            }
+          },
+          child: Opacity(
+            opacity: fadeOut,
+            child: Container(
+              color: const Color(0xFF0B0E13),
+              alignment: Alignment.center,
+              child: Opacity(
+                opacity: fadeIn,
+                child: Transform.scale(
+                  scale: scale,
+                  child: Shift42Mark(size: 128, upPress: press),
+                ),
+              ),
             ),
           ),
         );
@@ -605,9 +686,12 @@ Future<void> openExternalLink(BuildContext context, String url) async {
 /// shift up, shift down), drawn with widgets so no binary asset is
 /// needed. Geometry and colors match tool/bootstrap.dart's icon PNGs.
 class Shift42Mark extends StatelessWidget {
-  const Shift42Mark({super.key, this.size = 96});
+  const Shift42Mark({super.key, this.size = 96, this.upPress = 0});
 
   final double size;
+
+  /// 0 = resting, 1 = upper chevron fully "pressed" (splash animation).
+  final double upPress;
 
   @override
   Widget build(BuildContext context) {
@@ -618,34 +702,40 @@ class Shift42Mark extends StatelessWidget {
         color: const Color(0xFF0B0E13),
         borderRadius: BorderRadius.circular(size * 0.22),
       ),
-      child: CustomPaint(painter: _ChevronPainter()),
+      child: CustomPaint(painter: _ChevronPainter(upPress: upPress)),
     );
   }
 }
 
 class _ChevronPainter extends CustomPainter {
+  const _ChevronPainter({this.upPress = 0});
+
+  final double upPress;
+
   @override
   void paint(Canvas canvas, Size size) {
-    void chevron(Color color, double yEdge, double yTip) {
+    void chevron(Color color, double yEdge, double yTip, {double press = 0}) {
+      final dy = press * 0.025;
       final paint = Paint()
-        ..color = color
+        ..color = Color.lerp(color, const Color(0xFFFFD9B8), press * 0.7)!
         ..style = PaintingStyle.stroke
-        ..strokeWidth = size.width * 0.09
+        ..strokeWidth = size.width * (0.09 + 0.025 * press)
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round;
       final path = Path()
-        ..moveTo(size.width * 0.27, size.height * yEdge)
-        ..lineTo(size.width * 0.50, size.height * yTip)
-        ..lineTo(size.width * 0.73, size.height * yEdge);
+        ..moveTo(size.width * 0.27, size.height * (yEdge + dy))
+        ..lineTo(size.width * 0.50, size.height * (yTip + dy))
+        ..lineTo(size.width * 0.73, size.height * (yEdge + dy));
       canvas.drawPath(path, paint);
     }
 
-    chevron(const Color(0xFFFF7A1A), 0.44, 0.23); // up, orange
+    chevron(const Color(0xFFFF7A1A), 0.44, 0.23, press: upPress); // up
     chevron(const Color(0xFFFFB37A), 0.56, 0.77); // down, pale
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _ChevronPainter oldDelegate) =>
+      oldDelegate.upPress != upPress;
 }
 
 class AboutScreen extends StatelessWidget {
