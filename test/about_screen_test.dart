@@ -6,7 +6,10 @@ void main() {
   testWidgets('About screen shows name, version and links', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AboutScreen()));
     expect(find.text('Shift42'), findsOneWidget);
-    expect(find.text('Version $appVersion'), findsOneWidget);
+    expect(
+      find.text('Version $appVersion · Build $appBuildNumber'),
+      findsOneWidget,
+    );
     expect(find.text('Made by AgentFortyTwo'), findsOneWidget);
     expect(find.text('Website'), findsOneWidget);
     expect(find.text('GitHub / Support'), findsOneWidget);

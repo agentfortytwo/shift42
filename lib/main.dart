@@ -7,7 +7,10 @@ import 'package:url_launcher/url_launcher.dart';
 import 'trainer_controller.dart';
 
 /// Keep in sync with `version:` in pubspec.yaml (guarded by a test).
+/// Bump [appBuildNumber] on every push so the running build is
+/// identifiable in Settings and About.
 const String appVersion = '1.3.0';
+const int appBuildNumber = 5;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -565,7 +568,9 @@ class SettingsScreen extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.info_outline),
                 title: const Text('About'),
-                subtitle: const Text('Shift42 $appVersion'),
+                subtitle: const Text(
+                  'Shift42 $appVersion · Build $appBuildNumber',
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(
                   context,
@@ -659,7 +664,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const Center(
             child: Text(
-              'Version $appVersion',
+              'Version $appVersion · Build $appBuildNumber',
               style: TextStyle(color: Colors.white60),
             ),
           ),

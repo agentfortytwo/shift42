@@ -92,13 +92,14 @@ void main() {
     });
   });
 
-  test('appVersion matches pubspec version', () {
+  test('appVersion and appBuildNumber match pubspec version', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     final match = RegExp(
-      r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)',
+      r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)',
       multiLine: true,
     ).firstMatch(pubspec);
     expect(match, isNotNull);
     expect(match!.group(1), appVersion);
+    expect(int.parse(match.group(2)!), appBuildNumber);
   });
 }
