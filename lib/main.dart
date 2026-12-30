@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 6;
+const int appBuildNumber = 7;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -679,6 +679,23 @@ class AboutScreen extends StatelessWidget {
             'subscription, nothing else.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16),
+          ),
+          const SizedBox(height: 24),
+          const Text(
+            '“I’ve failed over and over and over again in my life. '
+            'And that is why I succeed.”',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              fontStyle: FontStyle.italic,
+              color: Colors.white70,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '— Michael Jordan',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13, color: Colors.white54),
           ),
           const SizedBox(height: 12),
           Center(
