@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  android:
+    name: Analyze, test, build Android debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Regenerate binary files (gradle wrapper, icons)
+        run: dart run tool/bootstrap.dart
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shift42-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+
+  ios:
+    name: Build iOS (no codesign)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Regenerate binary files (gradle wrapper, icons)
+        run: dart run tool/bootstrap.dart
+      - run: flutter pub get
+      - run: flutter build ios --no-codesign --debug
