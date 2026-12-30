@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 5;
+const int appBuildNumber = 6;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -601,8 +601,9 @@ Future<void> openExternalLink(BuildContext context, String url) async {
   }
 }
 
-/// Orange double-chevron mark matching the app icon, drawn with widgets so
-/// no binary asset is needed.
+/// App-icon mark (dark square, orange up-chevron, pale down-chevron —
+/// shift up, shift down), drawn with widgets so no binary asset is
+/// needed. Geometry and colors match tool/bootstrap.dart's icon PNGs.
 class Shift42Mark extends StatelessWidget {
   const Shift42Mark({super.key, this.size = 96});
 
@@ -614,7 +615,7 @@ class Shift42Mark extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: const Color(0xFF161C26),
+        color: const Color(0xFF0B0E13),
         borderRadius: BorderRadius.circular(size * 0.22),
       ),
       child: CustomPaint(painter: _ChevronPainter()),
@@ -625,19 +626,22 @@ class Shift42Mark extends StatelessWidget {
 class _ChevronPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFFFF7A1A)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.11
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    for (final dx in [0.30, 0.52]) {
+    void chevron(Color color, double yEdge, double yTip) {
+      final paint = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = size.width * 0.09
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
       final path = Path()
-        ..moveTo(size.width * dx, size.height * 0.28)
-        ..lineTo(size.width * (dx + 0.20), size.height * 0.50)
-        ..lineTo(size.width * dx, size.height * 0.72);
+        ..moveTo(size.width * 0.27, size.height * yEdge)
+        ..lineTo(size.width * 0.50, size.height * yTip)
+        ..lineTo(size.width * 0.73, size.height * yEdge);
       canvas.drawPath(path, paint);
     }
+
+    chevron(const Color(0xFFFF7A1A), 0.44, 0.23); // up, orange
+    chevron(const Color(0xFFFFB37A), 0.56, 0.77); // down, pale
   }
 
   @override
