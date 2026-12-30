@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,6 +7,7 @@ import 'package:universal_ble/universal_ble.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ftms.dart';
+import 'virtual_speed.dart' as vspeed;
 
 enum RideMode { gears, erg }
 
@@ -21,6 +23,9 @@ class TrainerController extends ChangeNotifier {
 
   /// Simulation grade change per gear step, in percent.
   double difficulty = 0.7;
+
+  /// Rider weight in kg, used for the virtual speed calculation.
+  double riderWeightKg = 75;
   bool resistanceOff = false;
 
   // --- Connection state ---
@@ -34,7 +39,14 @@ class TrainerController extends ChangeNotifier {
   // --- Live data ---
   double? powerWatts;
   double? cadenceRpm;
+
+  /// Flywheel speed reported by the trainer (diagnostics only; it does
+  /// not react to virtual gear changes with a single-sprocket cog).
   double? speedKmh;
+
+  /// Virtual road speed in km/h, calculated from power, grade and rider
+  /// weight, smoothed for display. Null while disconnected.
+  double? virtualSpeedKmh;
 
   // --- Diagnostics ---
   final List<String> logLines = [];
@@ -50,6 +62,7 @@ class TrainerController extends ChangeNotifier {
   Timer? _candidateTimer;
   Timer? _ergDebounce;
   DateTime _lastDataLog = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _lastSpeedUpdate;
   bool _userDisconnect = false;
   bool _disposed = false;
 
@@ -62,15 +75,24 @@ class TrainerController extends ChangeNotifier {
 
   double get currentGrade => gradeForGear(gear, difficulty);
 
+  /// Grade the virtual speed calculation uses: resistance-off counts as
+  /// -5 % downhill, ERG as flat road, gears as the current gear grade.
+  double get effectiveGradePercent {
+    if (resistanceOff) return -5;
+    return mode == RideMode.erg ? 0 : currentGrade;
+  }
+
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     mode = _prefs!.getString('mode') == 'erg' ? RideMode.erg : RideMode.gears;
     gear = (_prefs!.getInt('gear') ?? 12).clamp(1, 24);
     targetWatts = (_prefs!.getInt('targetWatts') ?? 150).clamp(50, 1000);
     difficulty = (_prefs!.getDouble('difficulty') ?? 0.7).clamp(0.3, 1.2);
+    riderWeightKg = (_prefs!.getDouble('riderWeightKg') ?? 75).clamp(40, 150);
     log(
       'Shift42 started, mode=${mode.name}, gear=$gear, '
-      'target=$targetWatts W, difficulty=$difficulty %/gear',
+      'target=$targetWatts W, difficulty=$difficulty %/gear, '
+      'riderWeight=$riderWeightKg kg',
     );
     _availabilitySub = UniversalBle.availabilityStream.listen((state) {
       log('Bluetooth availability: ${state.name}');
@@ -272,6 +294,8 @@ class TrainerController extends ChangeNotifier {
     powerWatts = null;
     cadenceRpm = null;
     speedKmh = null;
+    virtualSpeedKmh = null;
+    _lastSpeedUpdate = null;
     _pendingResponse?.complete(null);
     _pendingResponse = null;
     unawaited(_dataSub?.cancel());
@@ -315,6 +339,32 @@ class TrainerController extends ChangeNotifier {
     await startScan();
   }
 
+  /// Recomputes the smoothed virtual speed from live power, the
+  /// effective grade and the rider weight (EMA, ~2.5 s time constant,
+  /// so power spikes do not make the display jump).
+  void _updateVirtualSpeed() {
+    if (!connected) {
+      virtualSpeedKmh = null;
+      _lastSpeedUpdate = null;
+      return;
+    }
+    final target = vspeed.virtualSpeedKmh(
+      powerWatts: powerWatts ?? 0,
+      gradePercent: effectiveGradePercent,
+      riderWeightKg: riderWeightKg,
+    );
+    final now = DateTime.now();
+    final last = _lastSpeedUpdate;
+    _lastSpeedUpdate = now;
+    if (virtualSpeedKmh == null || last == null) {
+      virtualSpeedKmh = target;
+      return;
+    }
+    final dtSeconds = now.difference(last).inMilliseconds / 1000;
+    final alpha = 1 - math.exp(-dtSeconds / 2.5);
+    virtualSpeedKmh = virtualSpeedKmh! + (target - virtualSpeedKmh!) * alpha;
+  }
+
   // -------------------------------------------------------------- commands
 
   void _onIndication(Uint8List data) {
@@ -336,10 +386,15 @@ class TrainerController extends ChangeNotifier {
     if (parsed.powerWatts != null) powerWatts = parsed.powerWatts!.toDouble();
     if (parsed.cadenceRpm != null) cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
+    _updateVirtualSpeed();
     final now = DateTime.now();
     if (now.difference(_lastDataLog) > const Duration(seconds: 5)) {
       _lastDataLog = now;
-      log('Data ${hexDump(data)} -> $parsed');
+      log(
+        'Data ${hexDump(data)} -> $parsed '
+        '(flywheel ${speedKmh?.toStringAsFixed(1)} km/h, '
+        'virtual ${virtualSpeedKmh?.toStringAsFixed(1)} km/h)',
+      );
     }
     notifyListeners();
   }
@@ -431,6 +486,7 @@ class TrainerController extends ChangeNotifier {
     gear = newGear;
     resistanceOff = false;
     unawaited(_prefs?.setInt('gear', gear));
+    _updateVirtualSpeed();
     notifyListeners();
     unawaited(_applyCurrentMode());
   }
@@ -439,6 +495,7 @@ class TrainerController extends ChangeNotifier {
     targetWatts = watts.clamp(50, 1000);
     resistanceOff = false;
     unawaited(_prefs?.setInt('targetWatts', targetWatts));
+    _updateVirtualSpeed();
     notifyListeners();
     _ergDebounce?.cancel();
     _ergDebounce = Timer(const Duration(milliseconds: 300), () {
@@ -451,8 +508,16 @@ class TrainerController extends ChangeNotifier {
     mode = newMode;
     resistanceOff = false;
     unawaited(_prefs?.setString('mode', mode.name));
+    _updateVirtualSpeed();
     notifyListeners();
     unawaited(_applyCurrentMode());
+  }
+
+  void setRiderWeightKg(double value) {
+    riderWeightKg = value.clamp(40, 150);
+    unawaited(_prefs?.setDouble('riderWeightKg', riderWeightKg));
+    _updateVirtualSpeed();
+    notifyListeners();
   }
 
   void setDifficulty(double value) {
@@ -466,6 +531,7 @@ class TrainerController extends ChangeNotifier {
 
   void turnResistanceOff() {
     resistanceOff = true;
+    _updateVirtualSpeed();
     notifyListeners();
     unawaited(_applyCurrentMode());
   }

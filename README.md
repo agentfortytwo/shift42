@@ -15,7 +15,10 @@ Machine Service (FTMS) should work.
   amount (default 0.7 % per gear, set in Settings). Power comes from your
   cadence, like shifting on a real bike.
 - **ERG mode**: set a target power in watts; the trainer holds it.
-- Live power, cadence and speed from the trainer.
+- Live power and cadence from the trainer, plus a virtual road speed
+  calculated from power, grade and rider weight (Settings), like Zwift.
+  The trainer's flywheel speed does not react to virtual gear changes,
+  so it is only kept in the diagnostics log.
 - "Resistance off" button for a near-free spin; shifting re-engages.
 - Remembers your trainer, mode, gear, target watts and difficulty.
 - Diagnostics log in Settings (copyable) for debugging the Bluetooth link.

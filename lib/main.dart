@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'trainer_controller.dart';
 
-const String appVersion = '1.0.0';
+const String appVersion = '1.1.0';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -401,7 +401,7 @@ class _LiveData extends StatelessWidget {
     final items = [
       ('${_format(c.powerWatts, 0)} W', 'power'),
       ('${_format(c.cadenceRpm, 0)} rpm', 'cadence'),
-      ('${_format(c.speedKmh, 1)} km/h', 'speed'),
+      ('${_format(c.virtualSpeedKmh, 1)} km/h', 'virtual speed'),
     ];
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -456,6 +456,26 @@ class SettingsScreen extends StatelessWidget {
                 divisions: 18,
                 label: c.difficulty.toStringAsFixed(2),
                 onChanged: c.setDifficulty,
+              ),
+              const Divider(height: 32),
+              const Text(
+                'Rider weight',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '${c.riderWeightKg.toStringAsFixed(0)} kg — used to '
+                'calculate the virtual speed from your power and the '
+                'current grade, like Zwift. The trainer itself only '
+                'measures power and cadence.',
+                style: const TextStyle(color: Colors.white60),
+              ),
+              Slider(
+                value: c.riderWeightKg,
+                min: 40,
+                max: 150,
+                divisions: 110,
+                label: '${c.riderWeightKg.toStringAsFixed(0)} kg',
+                onChanged: c.setRiderWeightKg,
               ),
               const Divider(height: 32),
               Row(
