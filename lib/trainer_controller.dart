@@ -148,6 +148,12 @@ class TrainerController extends ChangeNotifier {
 
   String get logText => logLines.join('\n');
 
+  /// True when connected and the status is the plain connected message,
+  /// so the UI can show just the trainer name in the status pill. Any
+  /// other status (e.g. a command error) must stay visible as text.
+  bool get hasPlainConnectedStatus =>
+      connected && status == 'Connected to $deviceName';
+
   double get currentGrade => gradeForGear(gear, difficulty);
 
   /// Grade the virtual speed calculation uses: resistance-off counts as
@@ -750,7 +756,9 @@ class TrainerController extends ChangeNotifier {
   }
 
   void setMode(RideMode newMode) {
-    if (mode == newMode) return;
+    // Tapping the current mode while resistance is off (the "Off"
+    // segment) must re-engage it, not be a no-op.
+    if (mode == newMode && !resistanceOff) return;
     mode = newMode;
     resistanceOff = false;
     unawaited(_prefs?.setString('mode', mode.name));

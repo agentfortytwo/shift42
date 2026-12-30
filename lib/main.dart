@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 11;
+const int appBuildNumber = 12;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -91,33 +91,16 @@ class _HomeScreenState extends State<HomeScreen> {
               body: SafeArea(
                 child: Column(
                   children: [
-                    _StatusBar(controller: c),
+                    StatusBar(controller: c),
                     const SizedBox(height: 8),
-                    _ModeSwitch(controller: c),
+                    ModeSwitch(controller: c),
                     Expanded(
                       child: c.mode == RideMode.gears
                           ? _GearsView(controller: c)
                           : _ErgView(controller: c),
                     ),
-                    _LiveData(controller: c),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                      child: SizedBox(
-                        width: double.infinity,
-                        height: 56,
-                        child: FilledButton.tonal(
-                          onPressed: c.connected && !c.resistanceOff
-                              ? c.turnResistanceOff
-                              : null,
-                          child: Text(
-                            c.resistanceOff
-                                ? 'Resistance off — shift to re-engage'
-                                : 'Resistance off',
-                            style: const TextStyle(fontSize: 18),
-                          ),
-                        ),
-                      ),
-                    ),
+                    DataPanel(controller: c),
+                    const SizedBox(height: 12),
                   ],
                 ),
               ),
@@ -205,8 +188,12 @@ class _SplashOverlayState extends State<SplashOverlay>
   }
 }
 
-class _StatusBar extends StatelessWidget {
-  const _StatusBar({required this.controller});
+/// Compact status pill: colored dot + Bluetooth icon + trainer name
+/// (or the status text while searching / on error), with the
+/// switch-trainer button inside the pill. Disconnect lives in Settings;
+/// Reconnect appears next to the pill only while disconnected.
+class StatusBar extends StatelessWidget {
+  const StatusBar({super.key, required this.controller});
 
   final TrainerController controller;
 
@@ -218,6 +205,16 @@ class _StatusBar extends StatelessWidget {
         : (c.scanning || c.connecting)
         ? Colors.amberAccent
         : Colors.redAccent;
+    // Plain connected state shows just the trainer name; every other
+    // status (searching, errors, hints) stays readable as text.
+    final label = c.hasPlainConnectedStatus
+        ? (c.deviceName ?? 'Trainer')
+        : c.status;
+    final showSwitch = c.connected || c.savedTrainerName != null;
+    final maxListHeight = (MediaQuery.sizeOf(context).height * 0.3).clamp(
+      96.0,
+      240.0,
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Column(
@@ -225,38 +222,54 @@ class _StatusBar extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.circle, size: 14, color: color),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(c.status, style: const TextStyle(fontSize: 16)),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF161C26),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.circle, size: 10, color: color),
+                      const SizedBox(width: 8),
+                      Icon(Icons.bluetooth, size: 18, color: color),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          label,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 15),
+                        ),
+                      ),
+                      if (showSwitch)
+                        IconButton(
+                          icon: const Icon(Icons.swap_horiz, size: 20),
+                          tooltip: 'Switch trainer',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: c.connecting
+                              ? null
+                              : () => unawaited(c.switchTrainer()),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-              if (c.connected)
-                TextButton(
-                  onPressed: () => unawaited(c.disconnect()),
-                  child: const Text('Disconnect'),
-                )
-              else if (!c.scanning && !c.connecting)
+              if (!c.connected && !c.scanning && !c.connecting)
                 TextButton(
                   onPressed: () => unawaited(c.reconnect()),
                   child: const Text('Reconnect'),
                 ),
             ],
           ),
-          if (c.connected)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: () => unawaited(c.switchTrainer()),
-                icon: const Icon(Icons.swap_horiz, size: 18),
-                label: const Text('Switch trainer'),
-              ),
-            ),
           if (!c.connected && c.candidates.isNotEmpty) ...[
             const SizedBox(height: 4),
             // Scrollable with a height cap so many nearby trainers
             // cannot overflow the screen.
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 240),
+              constraints: BoxConstraints(maxHeight: maxListHeight),
               child: ListView.builder(
                 shrinkWrap: true,
                 itemCount: c.candidates.length,
@@ -285,28 +298,72 @@ class _StatusBar extends StatelessWidget {
   }
 }
 
-class _ModeSwitch extends StatelessWidget {
-  const _ModeSwitch({required this.controller});
+enum _ModeSegment { gears, erg, off }
+
+/// Three-way mode switch: Gears | ERG | Off. "Off" is resistance off
+/// as its own segment (selected while [TrainerController.resistanceOff]
+/// is active); tapping Gears/ERG re-engages the resistance, as does
+/// shifting. Off is not persisted as a ride mode — the underlying
+/// gears/ERG mode stays, so the center view keeps showing it.
+class ModeSwitch extends StatelessWidget {
+  const ModeSwitch({super.key, required this.controller});
 
   final TrainerController controller;
 
   @override
   Widget build(BuildContext context) {
-    return SegmentedButton<RideMode>(
-      segments: const [
-        ButtonSegment(
-          value: RideMode.gears,
-          label: Text('Gears', style: TextStyle(fontSize: 18)),
-          icon: Icon(Icons.swap_vert),
+    final c = controller;
+    final selected = c.resistanceOff
+        ? _ModeSegment.off
+        : c.mode == RideMode.gears
+        ? _ModeSegment.gears
+        : _ModeSegment.erg;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<_ModeSegment>(
+          segments: [
+            const ButtonSegment(
+              value: _ModeSegment.gears,
+              label: Text('Gears', style: TextStyle(fontSize: 17)),
+              icon: Icon(Icons.swap_vert),
+            ),
+            const ButtonSegment(
+              value: _ModeSegment.erg,
+              label: Text('ERG', style: TextStyle(fontSize: 17)),
+              icon: Icon(Icons.bolt),
+            ),
+            ButtonSegment(
+              value: _ModeSegment.off,
+              label: const Text('Off', style: TextStyle(fontSize: 17)),
+              icon: const Icon(Icons.power_settings_new),
+              // Resistance off only makes sense with a live connection;
+              // connecting resets it anyway.
+              enabled: c.connected,
+            ),
+          ],
+          selected: {selected},
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            backgroundColor: const Color(0xFF161C26),
+            foregroundColor: Colors.white70,
+            selectedBackgroundColor: const Color(0xFFFF7A1A),
+            selectedForegroundColor: const Color(0xFF14100C),
+            side: const BorderSide(color: Color(0xFF232B38)),
+          ),
+          onSelectionChanged: (selection) {
+            switch (selection.first) {
+              case _ModeSegment.gears:
+                c.setMode(RideMode.gears);
+              case _ModeSegment.erg:
+                c.setMode(RideMode.erg);
+              case _ModeSegment.off:
+                c.turnResistanceOff();
+            }
+          },
         ),
-        ButtonSegment(
-          value: RideMode.erg,
-          label: Text('ERG', style: TextStyle(fontSize: 18)),
-          icon: Icon(Icons.bolt),
-        ),
-      ],
-      selected: {controller.mode},
-      onSelectionChanged: (selection) => controller.setMode(selection.first),
+      ),
     );
   }
 }
@@ -382,6 +439,61 @@ class _BigButtonState extends State<_BigButton> {
   }
 }
 
+/// Odometer-style rolling number: shifting up, the new value rolls in
+/// from below while the old one rolls out upward; shifting down is the
+/// reverse. Short duration and AnimatedSwitcher's interruption handling
+/// keep rapid repeated shifts from lagging behind.
+class RollingNumber extends StatefulWidget {
+  const RollingNumber({super.key, required this.value, required this.style});
+
+  final int value;
+  final TextStyle style;
+
+  @override
+  State<RollingNumber> createState() => _RollingNumberState();
+}
+
+class _RollingNumberState extends State<RollingNumber> {
+  /// 1 = counting up (new value from below), -1 = counting down.
+  int _direction = 1;
+
+  @override
+  void didUpdateWidget(RollingNumber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value) {
+      _direction = widget.value > oldWidget.value ? 1 : -1;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final direction = _direction;
+    return ClipRect(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeOutCubic,
+        transitionBuilder: (child, animation) {
+          final incoming = child.key == ValueKey<int>(widget.value);
+          final begin = (incoming ? direction : -direction).toDouble();
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: Offset(0, begin),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          );
+        },
+        child: Text(
+          '${widget.value}',
+          key: ValueKey<int>(widget.value),
+          style: widget.style,
+        ),
+      ),
+    );
+  }
+}
+
 class _GearsView extends StatelessWidget {
   const _GearsView({required this.controller});
 
@@ -412,8 +524,8 @@ class _GearsView extends StatelessWidget {
                   ),
                 ),
                 FittedBox(
-                  child: Text(
-                    '${c.gear}',
+                  child: RollingNumber(
+                    value: c.gear,
                     style: const TextStyle(
                       fontSize: 160,
                       fontWeight: FontWeight.w800,
@@ -471,8 +583,8 @@ class _ErgView extends StatelessWidget {
                   ),
                 ),
                 FittedBox(
-                  child: Text(
-                    '${c.targetWatts}',
+                  child: RollingNumber(
+                    value: c.targetWatts,
                     style: const TextStyle(
                       fontSize: 160,
                       fontWeight: FontWeight.w800,
@@ -500,8 +612,11 @@ class _ErgView extends StatelessWidget {
   }
 }
 
-class _LiveData extends StatelessWidget {
-  const _LiveData({required this.controller});
+/// Bottom data panel: power / cadence / speed on top, distance / time
+/// below, all values the same large size with tabular figures so the
+/// digits do not jump around. Long-press resets distance and time.
+class DataPanel extends StatelessWidget {
+  const DataPanel({super.key, required this.controller});
 
   final TrainerController controller;
 
@@ -511,42 +626,119 @@ class _LiveData extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    final items = [
-      ('${_format(c.powerWatts, 0)} W', 'power'),
-      ('${_format(c.cadenceRpm, 0)} rpm', 'cadence'),
-      ('${_format(c.virtualSpeedKmh, 1)} km/h', 'virtual speed'),
-    ];
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            for (final (value, label) in items)
-              Column(
-                children: [
-                  Text(
-                    value,
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
+    // Compact variant for short (landscape) screens so the panel plus
+    // status pill and mode switch never overflow the height.
+    final compact = MediaQuery.sizeOf(context).height < 560;
+    final valueSize = compact ? 22.0 : 30.0;
+
+    Widget cell(String value, String unit, String label) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(text: value),
+                if (unit.isNotEmpty)
+                  TextSpan(
+                    text: ' $unit',
+                    style: TextStyle(
+                      fontSize: valueSize * 0.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white60,
                     ),
                   ),
-                  Text(label, style: const TextStyle(color: Colors.white60)),
+              ],
+            ),
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: valueSize,
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              letterSpacing: 1.2,
+              color: Colors.white60,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onLongPress: c.resetSession,
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 6,
+                vertical: compact ? 8 : 14,
+              ),
+              decoration: BoxDecoration(
+                color: const Color(0xFF121822),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0xFF232B38)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: cell(_format(c.powerWatts, 0), 'W', 'POWER'),
+                      ),
+                      Expanded(
+                        child: cell(_format(c.cadenceRpm, 0), 'rpm', 'CADENCE'),
+                      ),
+                      Expanded(
+                        child: cell(
+                          _format(c.virtualSpeedKmh, 1),
+                          'km/h',
+                          'SPEED',
+                        ),
+                      ),
+                    ],
+                  ),
+                  Divider(
+                    height: compact ? 14 : 24,
+                    indent: 10,
+                    endIndent: 10,
+                    color: const Color(0xFF232B38),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: cell(
+                          c.distanceKm.toStringAsFixed(1),
+                          'km',
+                          'DISTANCE',
+                        ),
+                      ),
+                      Expanded(
+                        child: cell(formatRideTime(c.rideTime), '', 'TIME'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        GestureDetector(
-          onLongPress: c.resetSession,
-          child: Text(
-            '${c.distanceKm.toStringAsFixed(1)} km · '
-            '${formatRideTime(c.rideTime)} · distance & time '
-            '(long-press to reset)',
-            style: const TextStyle(color: Colors.white60, fontSize: 16),
+            ),
           ),
-        ),
-      ],
+          if (!compact) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'long-press data panel to reset distance & time',
+              style: TextStyle(fontSize: 12, color: Colors.white38),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -642,6 +834,17 @@ class SettingsScreen extends StatelessWidget {
                 'trainers nearby — tap the one you want to ride. '
                 'Useful with two trainers in the house.',
                 style: TextStyle(color: Colors.white60),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: c.connected
+                    ? () {
+                        Navigator.of(context).pop();
+                        unawaited(c.disconnect());
+                      }
+                    : null,
+                icon: const Icon(Icons.bluetooth_disabled),
+                label: const Text('Disconnect'),
               ),
               const Divider(height: 32),
               Row(
