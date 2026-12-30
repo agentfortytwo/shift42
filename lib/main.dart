@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'trainer_controller.dart';
@@ -11,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 12;
+const int appBuildNumber = 13;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -207,9 +206,7 @@ class StatusBar extends StatelessWidget {
         : Colors.redAccent;
     // Plain connected state shows just the trainer name; every other
     // status (searching, errors, hints) stays readable as text.
-    final label = c.hasPlainConnectedStatus
-        ? (c.deviceName ?? 'Trainer')
-        : c.status;
+    final label = c.hasPlainConnectedStatus ? c.connectedDisplayName : c.status;
     final showSwitch = c.connected || c.savedTrainerName != null;
     final maxListHeight = (MediaQuery.sizeOf(context).height * 0.3).clamp(
       96.0,
@@ -275,13 +272,19 @@ class StatusBar extends StatelessWidget {
                 itemCount: c.candidates.length,
                 itemBuilder: (context, index) {
                   final device = c.candidates[index];
+                  final bluetoothName =
+                      device.name ?? device.rawName ?? 'Unknown trainer';
+                  final alias = c.trainerAlias(device.deviceId);
                   return Card(
                     child: ListTile(
                       leading: const Icon(Icons.directions_bike),
-                      title: Text(
-                        device.name ?? device.rawName ?? 'Unknown trainer',
+                      title: Text(alias ?? bluetoothName),
+                      subtitle: Text(
+                        alias == null
+                            ? 'Signal ${device.rssi ?? '–'} dBm'
+                            : '$bluetoothName · Signal '
+                                  '${device.rssi ?? '–'} dBm',
                       ),
-                      subtitle: Text('Signal ${device.rssi ?? '–'} dBm'),
                       trailing: const Icon(Icons.bluetooth),
                       onTap: c.connecting
                           ? null
@@ -743,6 +746,124 @@ class DataPanel extends StatelessWidget {
   }
 }
 
+/// Name field for the connected (or saved) trainer: free text plus
+/// suggestion chips. The alias is only how Shift42 displays the
+/// trainer; empty means the Bluetooth name is shown. Each trainer
+/// keeps its own alias, also across "Switch trainer".
+class TrainerNameField extends StatefulWidget {
+  const TrainerNameField({super.key, required this.controller});
+
+  final TrainerController controller;
+
+  static const List<String> suggestions = [
+    'Basement',
+    'Garage',
+    'Living room',
+    'Office',
+    'CORE 2',
+  ];
+
+  @override
+  State<TrainerNameField> createState() => _TrainerNameFieldState();
+}
+
+class _TrainerNameFieldState extends State<TrainerNameField> {
+  late final TextEditingController _text = TextEditingController(
+    text: widget.controller.currentTrainerAlias ?? '',
+  );
+  String? _trainerId;
+  Timer? _saveDebounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _trainerId = widget.controller.currentTrainerId;
+  }
+
+  @override
+  void didUpdateWidget(TrainerNameField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A different trainer (connected/switched): show its alias. While
+    // typing for the same trainer the field owns the text, so saving
+    // (which notifies listeners) never rewrites what is being typed.
+    final id = widget.controller.currentTrainerId;
+    if (id != _trainerId) {
+      _trainerId = id;
+      _saveDebounce?.cancel();
+      _text.text = widget.controller.currentTrainerAlias ?? '';
+    }
+  }
+
+  @override
+  void dispose() {
+    _saveDebounce?.cancel();
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _save(String value) {
+    _saveDebounce?.cancel();
+    widget.controller.setCurrentTrainerAlias(value);
+  }
+
+  void _saveDebounced(String value) {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(
+      const Duration(milliseconds: 400),
+      () => widget.controller.setCurrentTrainerAlias(value),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final enabled = c.currentTrainerId != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _text,
+          enabled: enabled,
+          maxLength: maxTrainerAliasLength,
+          textInputAction: TextInputAction.done,
+          decoration: InputDecoration(
+            labelText: 'Trainer name',
+            hintText: c.currentTrainerBluetoothName,
+            helperText: enabled
+                ? 'Shown instead of the Bluetooth name. '
+                      'Leave empty to use it again.'
+                : 'Connect to a trainer first to name it.',
+            counterText: '',
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: _saveDebounced,
+          onSubmitted: _save,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final suggestion in TrainerNameField.suggestions)
+              ActionChip(
+                label: Text(suggestion),
+                onPressed: enabled
+                    ? () {
+                        _text.text = suggestion;
+                        _text.selection = TextSelection.collapsed(
+                          offset: suggestion.length,
+                        );
+                        _save(suggestion);
+                      }
+                    : null,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.controller});
 
@@ -811,14 +932,19 @@ class SettingsScreen extends StatelessWidget {
               ),
               Text(
                 c.connected
-                    ? 'Connected to ${c.deviceName ?? 'trainer'}.'
+                    ? 'Connected to ${c.connectedDisplayName}'
+                          '${c.currentTrainerAlias != null ? ' (${c.deviceName ?? 'trainer'})' : ''}.'
                     : c.savedTrainerName != null
-                    ? 'Saved trainer: ${c.savedTrainerName}. '
+                    ? 'Saved trainer: '
+                          '${c.displayNameFor(c.savedTrainerId, c.savedTrainerName!)}'
+                          '${c.trainerAlias(c.savedTrainerId) != null ? ' (${c.savedTrainerName})' : ''}. '
                           'Shift42 reconnects to it automatically.'
                     : 'No trainer saved yet.',
                 style: const TextStyle(color: Colors.white60),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
+              TrainerNameField(controller: c),
+              const SizedBox(height: 16),
               OutlinedButton.icon(
                 onPressed: c.connecting
                     ? null
@@ -845,50 +971,6 @@ class SettingsScreen extends StatelessWidget {
                     : null,
                 icon: const Icon(Icons.bluetooth_disabled),
                 label: const Text('Disconnect'),
-              ),
-              const Divider(height: 32),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Diagnostics log',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.copy),
-                    tooltip: 'Copy log',
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: c.logText));
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Log copied')),
-                        );
-                      }
-                    },
-                  ),
-                ],
-              ),
-              Container(
-                height: 320,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF161C26),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: SingleChildScrollView(
-                  reverse: true,
-                  child: SelectableText(
-                    c.logText.isEmpty ? '(empty)' : c.logText,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
               ),
               const Divider(height: 32),
               ListTile(

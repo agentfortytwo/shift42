@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -38,6 +39,24 @@ String? autoConnectCandidateId({
   return sorted.first.rssi - sorted[1].rssi >= 10 ? sorted.first.id : null;
 }
 
+/// Maximum length of a user-chosen trainer name (alias).
+const int maxTrainerAliasLength = 24;
+
+/// Normalizes a trainer alias: trims, caps the length, and maps an
+/// empty result to null (meaning "use the Bluetooth name").
+String? normalizeTrainerAlias(String? alias) {
+  final trimmed = alias?.trim() ?? '';
+  if (trimmed.isEmpty) return null;
+  return trimmed.length <= maxTrainerAliasLength
+      ? trimmed
+      : trimmed.substring(0, maxTrainerAliasLength).trimRight();
+}
+
+/// Display name for a trainer: the user's alias if set, otherwise the
+/// Bluetooth name the trainer broadcasts (e.g. "KICKR CORE 86F0").
+String trainerDisplayName({String? alias, required String bluetoothName}) =>
+    normalizeTrainerAlias(alias) ?? bluetoothName;
+
 /// Formats a ride duration as m:ss below one hour, h:mm:ss above.
 String formatRideTime(Duration duration) {
   final totalSeconds = duration.inSeconds < 0 ? 0 : duration.inSeconds;
@@ -72,13 +91,21 @@ class TrainerController extends ChangeNotifier {
   bool connected = false;
   String status = 'Starting…';
   String? deviceName;
+
+  /// Id of the trainer currently connecting/connected, if any.
+  String? deviceId;
   List<BleDevice> candidates = [];
+
+  /// User-chosen trainer names by device id, persisted locally. The
+  /// Bluetooth name itself cannot be changed; the alias is only how
+  /// Shift42 displays the trainer (status pill, candidate list).
+  final Map<String, String> _trainerAliases = {};
 
   // --- Live data ---
   double? powerWatts;
   double? cadenceRpm;
 
-  /// Flywheel speed reported by the trainer (diagnostics only; it does
+  /// Flywheel speed reported by the trainer (not displayed; it does
   /// not react to virtual gear changes with a single-sprocket cog).
   double? speedKmh;
 
@@ -106,9 +133,6 @@ class TrainerController extends ChangeNotifier {
     return _rideTimeAccumulated + DateTime.now().difference(startedAt);
   }
 
-  // --- Diagnostics ---
-  final List<String> logLines = [];
-
   SharedPreferences? _prefs;
   BleDevice? _device;
   BleCharacteristic? _controlPoint;
@@ -132,7 +156,6 @@ class TrainerController extends ChangeNotifier {
   /// Set when the link drops during setup; checked after each await so
   /// setup fails fast instead of leaking listeners.
   bool _setupAborted = false;
-  DateTime _lastDataLog = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastSpeedUpdate;
   bool _userDisconnect = false;
 
@@ -145,8 +168,6 @@ class TrainerController extends ChangeNotifier {
   Future<void> _commandChain = Future.value();
   Completer<ControlPointResponse?>? _pendingResponse;
   int? _pendingOpcode;
-
-  String get logText => logLines.join('\n');
 
   /// True when connected and the status is the plain connected message,
   /// so the UI can show just the trainer name in the status pill. Any
@@ -167,7 +188,6 @@ class TrainerController extends ChangeNotifier {
     try {
       await _init();
     } catch (e) {
-      log('Startup failed: $e');
       _setStatus('Startup failed. Restart the app or tap Reconnect.');
     }
   }
@@ -179,13 +199,8 @@ class TrainerController extends ChangeNotifier {
     targetWatts = (_prefs!.getInt('targetWatts') ?? 150).clamp(50, 1000);
     difficulty = (_prefs!.getDouble('difficulty') ?? 0.7).clamp(0.3, 1.2);
     riderWeightKg = (_prefs!.getDouble('riderWeightKg') ?? 75).clamp(40, 150);
-    log(
-      'Shift42 started, mode=${mode.name}, gear=$gear, '
-      'target=$targetWatts W, difficulty=$difficulty %/gear, '
-      'riderWeight=$riderWeightKg kg',
-    );
+    _loadTrainerAliases();
     _availabilitySub = UniversalBle.availabilityStream.listen((state) {
-      log('Bluetooth availability: ${state.name}');
       if (state == AvailabilityState.poweredOff && !connected) {
         _setStatus('Bluetooth is off. Turn it on, then tap Reconnect.');
       } else if (state == AvailabilityState.unauthorized && !connected) {
@@ -207,7 +222,6 @@ class TrainerController extends ChangeNotifier {
     try {
       await UniversalBle.requestPermissions(withAndroidFineLocation: false);
     } catch (e) {
-      log('Permission request failed: $e');
       _setStatus('Bluetooth permission denied. Allow it, then tap Reconnect.');
       return;
     }
@@ -215,7 +229,6 @@ class TrainerController extends ChangeNotifier {
     try {
       availability = await UniversalBle.getBluetoothAvailabilityState();
     } catch (e) {
-      log('Bluetooth availability check failed: $e');
       _setStatus('Bluetooth check failed. Tap Reconnect to try again.');
       return;
     }
@@ -237,7 +250,6 @@ class TrainerController extends ChangeNotifier {
           ? 'Tap your trainer to connect.'
           : 'Searching for trainer… pedal to wake it up.',
     );
-    log('Scan started');
     _scanSub ??= UniversalBle.scanStream.listen(_onScanResult);
     try {
       // No platform scan filter: we match FTMS / KICKR ourselves so a
@@ -245,7 +257,6 @@ class TrainerController extends ChangeNotifier {
       await UniversalBle.startScan();
     } catch (e) {
       scanning = false;
-      log('Scan failed: $e');
       _setStatus('Scan failed: $e');
       notifyListeners();
       return;
@@ -283,10 +294,6 @@ class TrainerController extends ChangeNotifier {
       candidates[existing] = device;
     } else {
       candidates.add(device);
-      log(
-        'Found ${name.isEmpty ? '(unnamed)' : name} '
-        '[${device.deviceId}] rssi=${device.rssi} ftms=$advertisesFtms',
-      );
     }
     candidates.sort((a, b) => (b.rssi ?? -999).compareTo(a.rssi ?? -999));
     notifyListeners();
@@ -355,6 +362,7 @@ class TrainerController extends ChangeNotifier {
     _linkEstablished = false;
     _setupAborted = false;
     _device = device;
+    deviceId = device.deviceId;
     deviceName = device.name ?? device.rawName ?? 'Trainer';
     _setStatus('Connecting to $deviceName…');
     await _stopScan();
@@ -381,27 +389,15 @@ class TrainerController extends ChangeNotifier {
       await device.connect(timeout: const Duration(seconds: 20));
       _linkEstablished = true;
       throwIfAborted();
-      log('Connected to $deviceName [${device.deviceId}]');
 
-      final services = await device.discoverServices().timeout(
-        const Duration(seconds: 10),
-      );
+      await device.discoverServices().timeout(const Duration(seconds: 10));
       throwIfAborted();
-      for (final service in services) {
-        log(
-          'Service ${service.uuid}: '
-          '${service.characteristics.map((c) => c.uuid).join(', ')}',
-        );
-      }
 
       final feature = await device
           .getCharacteristic(ftmsFeatureUuid, service: ftmsServiceUuid)
           .timeout(const Duration(seconds: 10));
-      final featureBytes = await feature.read().timeout(
-        const Duration(seconds: 10),
-      );
+      await feature.read().timeout(const Duration(seconds: 10));
       throwIfAborted();
-      log('FTMS feature flags: ${hexDump(featureBytes)}');
 
       final dataChar = await device
           .getCharacteristic(indoorBikeDataUuid, service: ftmsServiceUuid)
@@ -421,7 +417,6 @@ class TrainerController extends ChangeNotifier {
         const Duration(seconds: 10),
       );
       throwIfAborted();
-      log('Subscribed to Indoor Bike Data and Control Point indications');
 
       connected = true;
       connecting = false;
@@ -444,7 +439,6 @@ class TrainerController extends ChangeNotifier {
       await _applyCurrentMode();
     } catch (e) {
       if (generation != _connectGeneration) return;
-      log('Connect failed: $e');
       _cleanupConnection();
       // Best effort: do not leave a half-open link behind.
       try {
@@ -469,6 +463,7 @@ class TrainerController extends ChangeNotifier {
     _device = null;
     _controlPoint = null;
     deviceName = null;
+    deviceId = null;
     powerWatts = null;
     cadenceRpm = null;
     speedKmh = null;
@@ -493,7 +488,6 @@ class TrainerController extends ChangeNotifier {
 
   void _onDisconnected() {
     if (!connected && !connecting) return;
-    log('Trainer disconnected${_userDisconnect ? ' (by user)' : ''}');
     _cleanupConnection();
     _setStatus(
       _userDisconnect
@@ -515,8 +509,8 @@ class TrainerController extends ChangeNotifier {
     } catch (_) {}
     try {
       await _device!.disconnect().timeout(const Duration(seconds: 5));
-    } catch (e) {
-      log('Disconnect failed: $e');
+    } catch (_) {
+      // State is cleared below either way.
     }
     // The connection stream normally reports this; if it does not,
     // clear the state here instead of staying "connected" forever.
@@ -535,7 +529,6 @@ class TrainerController extends ChangeNotifier {
   /// becomes the new saved one (see [connectTo]).
   Future<void> switchTrainer() async {
     if (connecting) return;
-    log('Switch trainer requested');
     if (connected) {
       await disconnect();
     } else if (scanning) {
@@ -549,6 +542,72 @@ class TrainerController extends ChangeNotifier {
 
   /// Name of the saved trainer, if any (for display in Settings).
   String? get savedTrainerName => _prefs?.getString('lastDeviceName');
+
+  /// Id of the saved trainer, if any.
+  String? get savedTrainerId => _prefs?.getString('lastDeviceId');
+
+  // ---------------------------------------------------------- trainer alias
+
+  void _loadTrainerAliases() {
+    _trainerAliases.clear();
+    final raw = _prefs?.getString('trainerAliases');
+    if (raw == null) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        decoded.forEach((id, alias) {
+          final normalized = normalizeTrainerAlias(alias?.toString());
+          if (normalized != null) _trainerAliases['$id'] = normalized;
+        });
+      }
+    } catch (_) {
+      // Corrupt stored aliases must not break startup; Bluetooth
+      // names are shown instead.
+    }
+  }
+
+  /// The user's name for the trainer with [id], or null.
+  String? trainerAlias(String? id) => id == null ? null : _trainerAliases[id];
+
+  /// Alias if set, otherwise the Bluetooth name.
+  String displayNameFor(String? id, String bluetoothName) =>
+      trainerDisplayName(alias: trainerAlias(id), bluetoothName: bluetoothName);
+
+  /// Trainer the Settings name field edits: the connected/connecting
+  /// one, or the saved one when disconnected.
+  String? get currentTrainerId => deviceId ?? savedTrainerId;
+
+  /// Bluetooth name of [currentTrainerId], if known.
+  String? get currentTrainerBluetoothName => deviceName ?? savedTrainerName;
+
+  /// Alias of [currentTrainerId], if set.
+  String? get currentTrainerAlias => trainerAlias(currentTrainerId);
+
+  /// Display name of the connected trainer (alias wins).
+  String get connectedDisplayName =>
+      displayNameFor(deviceId, deviceName ?? 'Trainer');
+
+  /// Sets or clears (empty/null) the alias for one trainer and
+  /// persists all aliases. Aliases survive "Switch trainer" — only
+  /// the saved-trainer pointer is forgotten there.
+  void setTrainerAliasFor(String id, String? alias) {
+    final normalized = normalizeTrainerAlias(alias);
+    if (normalized == null) {
+      _trainerAliases.remove(id);
+    } else {
+      _trainerAliases[id] = normalized;
+    }
+    unawaited(_prefs?.setString('trainerAliases', jsonEncode(_trainerAliases)));
+    notifyListeners();
+  }
+
+  /// Sets or clears the alias of [currentTrainerId]; no-op when there
+  /// is no connected or saved trainer yet.
+  void setCurrentTrainerAlias(String? alias) {
+    final id = currentTrainerId;
+    if (id == null) return;
+    setTrainerAliasFor(id, alias);
+  }
 
   /// Recomputes the smoothed virtual speed from live power, the
   /// effective grade and the rider weight (EMA, ~2.5 s time constant,
@@ -591,10 +650,6 @@ class TrainerController extends ChangeNotifier {
 
   void _onIndication(Uint8List data) {
     final response = parseControlPointResponse(data);
-    log(
-      'Indication: ${hexDump(data)}'
-      '${response != null ? ' ($response)' : ''}',
-    );
     if (response != null &&
         _pendingResponse != null &&
         !_pendingResponse!.isCompleted &&
@@ -610,15 +665,6 @@ class TrainerController extends ChangeNotifier {
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
     if (connected && (powerWatts ?? 0) > 0) _startRideTimer();
     _updateVirtualSpeed();
-    final now = DateTime.now();
-    if (now.difference(_lastDataLog) > const Duration(seconds: 5)) {
-      _lastDataLog = now;
-      log(
-        'Data ${hexDump(data)} -> $parsed '
-        '(flywheel ${speedKmh?.toStringAsFixed(1)} km/h, '
-        'virtual ${virtualSpeedKmh?.toStringAsFixed(1)} km/h)',
-      );
-    }
     notifyListeners();
   }
 
@@ -639,24 +685,20 @@ class TrainerController extends ChangeNotifier {
   }) async {
     final controlPoint = _controlPoint;
     if (!connected || controlPoint == null) {
-      log('Skip "$label": not connected');
       return null;
     }
     final completer = Completer<ControlPointResponse?>();
     _pendingResponse = completer;
     _pendingOpcode = command[0];
-    log('Send $label: ${hexDump(command)}');
     try {
       // A hanging write must not block the command queue forever.
       await controlPoint.write(command).timeout(const Duration(seconds: 3));
     } catch (e) {
-      log('Write failed for "$label": $e');
       if (!completer.isCompleted) completer.complete(null);
     }
     final response = await completer.future.timeout(
       const Duration(seconds: 2),
       onTimeout: () {
-        log('No indication for "$label" within 2 s');
         return null;
       },
     );
@@ -666,7 +708,6 @@ class TrainerController extends ChangeNotifier {
     }
     if (response != null && response.isControlNotPermitted && !isRetry) {
       // Another app may have held control; take it back once and retry.
-      log('Control not permitted, re-requesting control and retrying');
       final request = await _sendCommandNow(
         requestControlCommand(),
         'Request control (retry)',
@@ -697,7 +738,6 @@ class TrainerController extends ChangeNotifier {
     }
     // The control-not-permitted path already set its specific status.
     if (status.startsWith('Trainer refused')) return;
-    log('Command failed: could not $what (response: $response)');
     _setStatus(
       'Trainer did not accept the change. Check the connection '
       'and try again.',
@@ -770,7 +810,6 @@ class TrainerController extends ChangeNotifier {
   void _startRideTimer() {
     if (_rideTimerStartedAt != null) return;
     _rideTimerStartedAt = DateTime.now();
-    log('Ride timer started');
     // One rebuild per second so the displayed time counts up; no tick
     // (and no rebuilds) while the timer is paused or not started.
     _rideTick?.cancel();
@@ -786,7 +825,6 @@ class TrainerController extends ChangeNotifier {
     _rideTimerStartedAt = null;
     _rideTick?.cancel();
     _rideTick = null;
-    log('Ride timer paused at ${formatRideTime(_rideTimeAccumulated)}');
   }
 
   /// Resets session distance and ride time together. If the timer is
@@ -831,18 +869,6 @@ class TrainerController extends ChangeNotifier {
   void _setStatus(String value) {
     status = value;
     notifyListeners();
-  }
-
-  void log(String message) {
-    final now = DateTime.now();
-    final stamp =
-        '${now.hour.toString().padLeft(2, '0')}:'
-        '${now.minute.toString().padLeft(2, '0')}:'
-        '${now.second.toString().padLeft(2, '0')}.'
-        '${now.millisecond.toString().padLeft(3, '0')}';
-    logLines.add('$stamp  $message');
-    if (logLines.length > 500) logLines.removeRange(0, logLines.length - 500);
-    if (!_disposed) notifyListeners();
   }
 
   @override

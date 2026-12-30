@@ -198,8 +198,3 @@ double gradeForGear(int gear, double gradePerGear) {
   final clampedGear = gear.clamp(1, 24);
   return ((clampedGear - 12) * gradePerGear).clamp(-10.0, 16.0);
 }
-
-/// Human-readable hex dump for the diagnostics log, e.g. "05 96 00".
-String hexDump(List<int> data) => data
-    .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-    .join(' ');

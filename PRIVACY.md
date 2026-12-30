@@ -8,10 +8,9 @@ Shift42 collects no data.
 - Bluetooth is used only to connect to your own smart trainer and control
   its resistance. Trainer data (power, cadence, speed) is shown in the app
   and never transmitted anywhere.
-- Your settings — gear, ERG watts, rider weight, gear difficulty and the
-  last connected trainer — are stored only locally on your device.
-- The diagnostics log stays on your device. It leaves the device only if
-  you copy and share it yourself.
+- Your settings — gear, ERG watts, rider weight, gear difficulty, the
+  last connected trainer and any trainer names you choose — are stored
+  only locally on your device.
 - No data leaves your device through Shift42. The app makes no network
   connections of its own; links in the About screen open in your browser.
 

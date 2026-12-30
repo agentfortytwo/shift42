@@ -18,12 +18,14 @@ Machine Service (FTMS) should work.
 - Live power and cadence from the trainer, plus a virtual road speed
   calculated from power, grade and rider weight (Settings), like Zwift.
   The trainer's flywheel speed does not react to virtual gear changes,
-  so it is only kept in the diagnostics log.
-- Session distance in km, integrated from the virtual speed;
-  long-press the distance (or use Settings) to reset it.
-- "Resistance off" button for a near-free spin; shifting re-engages.
+  so it is not shown.
+- Session distance and ride time, integrated from the virtual speed;
+  long-press the data panel (or use Settings) to reset them.
+- "Off" mode for a near-free spin; shifting re-engages.
 - Remembers your trainer, mode, gear, target watts and difficulty.
-- Diagnostics log in Settings (copyable) for debugging the Bluetooth link.
+  With two trainers, "Switch trainer" lets you pick the other one, and
+  each trainer can get its own name in Settings (e.g. "Basement")
+  instead of its Bluetooth name.
 - Screen stays awake while connected.
 
 Not affiliated with Wahoo or Zwift. Zwift Click support is planned; V1 shifts
@@ -35,7 +37,7 @@ FTMS (service `0x1826`): subscribe to Indoor Bike Data (`0x2AD2`) and Control
 Point (`0x2AD9`) indications, request control (opcode `0x00`), start
 (`0x07`), then send simulation parameters (`0x11`) for gears or target power
 (`0x05`) for ERG. Every command waits for the trainer's indication response;
-see `lib/ftms.dart` and the diagnostics log.
+see `lib/ftms.dart`.
 
 Close other apps that control the trainer (Zwift, Wahoo app) before riding —
 only one app can hold FTMS control at a time.

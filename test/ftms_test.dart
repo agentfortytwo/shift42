@@ -144,9 +144,4 @@ void main() {
       expect(gradeForGear(-3, 1.2), closeTo(-10, 1e-9));
     });
   });
-
-  test('hexDump formats bytes', () {
-    expect(hexDump([0x05, 0x96, 0x00]), '05 96 00');
-    expect(hexDump([]), '');
-  });
 }
