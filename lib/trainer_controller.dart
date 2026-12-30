@@ -48,6 +48,10 @@ class TrainerController extends ChangeNotifier {
   /// weight, smoothed for display. Null while disconnected.
   double? virtualSpeedKmh;
 
+  /// Session distance in km, integrated from the smoothed virtual
+  /// speed while connected. Starts at 0 on app launch, not persisted.
+  double distanceKm = 0;
+
   // --- Diagnostics ---
   final List<String> logLines = [];
 
@@ -362,7 +366,16 @@ class TrainerController extends ChangeNotifier {
     }
     final dtSeconds = now.difference(last).inMilliseconds / 1000;
     final alpha = 1 - math.exp(-dtSeconds / 2.5);
-    virtualSpeedKmh = virtualSpeedKmh! + (target - virtualSpeedKmh!) * alpha;
+    final previous = virtualSpeedKmh!;
+    virtualSpeedKmh = previous + (target - previous) * alpha;
+    // Trapezoid over the smoothed speed; counts pedalling and downhill
+    // coasting alike, only while connected (this method returns early
+    // when disconnected).
+    distanceKm = vspeed.integrateDistanceKm(
+      distanceKm,
+      (previous + virtualSpeedKmh!) / 2,
+      dtSeconds,
+    );
   }
 
   // -------------------------------------------------------------- commands
@@ -511,6 +524,11 @@ class TrainerController extends ChangeNotifier {
     _updateVirtualSpeed();
     notifyListeners();
     unawaited(_applyCurrentMode());
+  }
+
+  void resetDistance() {
+    distanceKm = 0;
+    notifyListeners();
   }
 
   void setRiderWeightKg(double value) {

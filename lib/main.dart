@@ -403,22 +403,35 @@ class _LiveData extends StatelessWidget {
       ('${_format(c.cadenceRpm, 0)} rpm', 'cadence'),
       ('${_format(c.virtualSpeedKmh, 1)} km/h', 'virtual speed'),
     ];
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+    return Column(
       children: [
-        for (final (value, label) in items)
-          Column(
-            children: [
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w700,
-                ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            for (final (value, label) in items)
+              Column(
+                children: [
+                  Text(
+                    value,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(label, style: const TextStyle(color: Colors.white60)),
+                ],
               ),
-              Text(label, style: const TextStyle(color: Colors.white60)),
-            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        GestureDetector(
+          onLongPress: c.resetDistance,
+          child: Text(
+            '${c.distanceKm.toStringAsFixed(1)} km · distance '
+            '(long-press to reset)',
+            style: const TextStyle(color: Colors.white60, fontSize: 16),
           ),
+        ),
       ],
     );
   }
@@ -476,6 +489,12 @@ class SettingsScreen extends StatelessWidget {
                 divisions: 110,
                 label: '${c.riderWeightKg.toStringAsFixed(0)} kg',
                 onChanged: c.setRiderWeightKg,
+              ),
+              OutlinedButton(
+                onPressed: c.resetDistance,
+                child: Text(
+                  'Reset distance (${c.distanceKm.toStringAsFixed(1)} km)',
+                ),
               ),
               const Divider(height: 32),
               Row(

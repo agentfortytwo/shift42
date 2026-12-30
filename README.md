@@ -19,6 +19,8 @@ Machine Service (FTMS) should work.
   calculated from power, grade and rider weight (Settings), like Zwift.
   The trainer's flywheel speed does not react to virtual gear changes,
   so it is only kept in the diagnostics log.
+- Session distance in km, integrated from the virtual speed;
+  long-press the distance (or use Settings) to reset it.
 - "Resistance off" button for a near-free spin; shifting re-engages.
 - Remembers your trainer, mode, gear, target watts and difficulty.
 - Diagnostics log in Settings (copyable) for debugging the Bluetooth link.

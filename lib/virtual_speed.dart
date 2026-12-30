@@ -65,3 +65,14 @@ double virtualSpeedKmh({
       riderWeightKg: riderWeightKg,
     ) *
     3.6;
+
+/// Adds the distance covered at [speedKmh] over [dtSeconds] to
+/// [distanceKm]. Pure helper so the integration is unit-testable.
+double integrateDistanceKm(
+  double distanceKm,
+  double speedKmh,
+  double dtSeconds,
+) {
+  if (speedKmh <= 0 || dtSeconds <= 0) return distanceKm;
+  return distanceKm + speedKmh * dtSeconds / 3600;
+}

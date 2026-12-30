@@ -84,6 +84,18 @@ void main() {
       }
     });
 
+    test('distance integration: constant speed over time', () {
+      // 30 km/h for 10 minutes = 5 km, integrated in 1 s steps.
+      var distance = 0.0;
+      for (var i = 0; i < 600; i++) {
+        distance = integrateDistanceKm(distance, 30, 1);
+      }
+      expect(distance, closeTo(5.0, 0.001));
+      // Standstill and invalid steps add nothing.
+      expect(integrateDistanceKm(distance, 0, 60), distance);
+      expect(integrateDistanceKm(distance, 30, 0), distance);
+    });
+
     test('result is clamped to a sane maximum', () {
       final kmh = virtualSpeedKmh(
         powerWatts: 5000,
