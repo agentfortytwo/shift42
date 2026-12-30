@@ -10,6 +10,8 @@ void main() {
       find.text('Version $appVersion · Build $appBuildNumber'),
       findsOneWidget,
     );
+    expect(find.textContaining('Michael Jordan'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Made by AgentFortyTwo'), 100);
     expect(find.text('Made by AgentFortyTwo'), findsOneWidget);
     expect(find.text('Website'), findsOneWidget);
     expect(find.text('GitHub / Support'), findsOneWidget);
