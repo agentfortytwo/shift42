@@ -1,5 +1,22 @@
 import 'dart:math' as math;
 
+/// Horizontal layout of the power line head: dot at [headX], watt
+/// label starting at [labelX]. The reserve right of the dot is
+/// derived from the widest possible label ([labelWidth], measured
+/// for "1000 W" at the current text scale), so dot and label keep
+/// a clear gap from the very first frame — at 0 W flat, with a
+/// three-digit label, and at any text scale — and the head does
+/// not jump when the label gains a digit.
+({double headX, double labelX}) powerLineHeadGeometry({
+  required double width,
+  required double labelWidth,
+  double gap = 18,
+  double rightMargin = 6,
+}) {
+  final labelX = width - rightMargin - labelWidth;
+  return (headX: labelX - gap, labelX: labelX);
+}
+
 /// One power reading on the monotonic clock.
 class PowerSample {
   const PowerSample(this.at, this.watts);

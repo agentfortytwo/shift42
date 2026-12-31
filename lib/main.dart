@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 21;
+const int appBuildNumber = 22;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -931,6 +931,7 @@ class _PowerLineState extends State<PowerLine>
                   labelWatts: _labelWatts!,
                   pulseActive: c.powerPulseActive,
                   pingPhase: _ping.value,
+                  textScaler: MediaQuery.textScalerOf(context),
                 ),
               );
             },
@@ -959,6 +960,7 @@ class PowerLinePainter extends CustomPainter {
     required this.labelWatts,
     required this.pulseActive,
     required this.pingPhase,
+    this.textScaler = TextScaler.noScaling,
   });
 
   final List<PowerSample> samples;
@@ -971,16 +973,38 @@ class PowerLinePainter extends CustomPainter {
   final int labelWatts;
   final bool pulseActive;
   final double pingPhase;
+  final TextScaler textScaler;
 
   static const _orange = Color(0xFFFF7A1A);
   static const _window = Duration(seconds: 60);
 
+  static const _labelStyle = TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.w700,
+    color: Color(0xFFFFB37A),
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
+  TextPainter _measureLabel(String text) => TextPainter(
+    text: TextSpan(text: text, style: _labelStyle),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+  )..layout();
+
   @override
   void paint(Canvas canvas, Size size) {
     const left = 4.0;
-    // Dot sits left of the watt label, so line and label never
-    // overlap; 64 px fits a three-digit label plus gap.
-    final right = size.width - 64;
+    // Reserve right of the dot comes from the widest label at the
+    // current text scale, measured before anything is drawn, so
+    // dot and label are correct from the first frame and never
+    // overlap — not at 0 W flat, not with three digits.
+    final widest = _measureLabel('1000 W');
+    final geometry = powerLineHeadGeometry(
+      width: size.width,
+      labelWidth: widest.width,
+    );
+    widest.dispose();
+    final right = geometry.headX;
     const top = 22.0;
     final bottom = size.height - 10;
 
@@ -1042,23 +1066,26 @@ class PowerLinePainter extends CustomPainter {
     }
     canvas.drawCircle(head, 5, Paint()..color = _orange);
 
-    final label = TextPainter(
-      text: TextSpan(
-        text: '$labelWatts W',
-        style: const TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          color: Color(0xFFFFB37A),
-          fontFeatures: [FontFeature.tabularFigures()],
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    // Label right of the dot, vertically centred on it, kept inside.
-    final labelX = head.dx + 12;
+    final label = _measureLabel('$labelWatts W');
+    // Label right of the dot, vertically centred on it, kept
+    // inside. A dark halo behind it masks the line and the ping
+    // ring, so nothing ever strikes through the text.
+    final labelX = geometry.labelX;
     final labelY = (head.dy - label.height / 2).clamp(
       0.0,
       size.height - label.height,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          labelX - 4,
+          labelY - 2,
+          label.width + 8,
+          label.height + 4,
+        ),
+        const Radius.circular(4),
+      ),
+      Paint()..color = const Color(0xFF0B0E13),
     );
     label.paint(canvas, Offset(labelX, labelY));
     label.dispose();
@@ -1091,26 +1118,33 @@ class DataPanel extends StatelessWidget {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(text: value),
-                if (unit.isNotEmpty)
-                  TextSpan(
-                    text: ' $unit',
-                    style: TextStyle(
-                      fontSize: valueSize * 0.5,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white60,
+          // Scale down instead of wrapping/clipping when the cell
+          // is narrow or the text scale is large, so value and
+          // unit can never overlap.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: value),
+                  if (unit.isNotEmpty)
+                    TextSpan(
+                      text: ' $unit',
+                      style: TextStyle(
+                        fontSize: valueSize * 0.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white60,
+                      ),
                     ),
-                  ),
-              ],
-            ),
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: valueSize,
-              fontWeight: FontWeight.w800,
-              fontFeatures: const [FontFeature.tabularFigures()],
+                ],
+              ),
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: valueSize,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
           Text(

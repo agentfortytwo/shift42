@@ -28,6 +28,28 @@ void main() {
     });
   });
 
+  group('powerLineHeadGeometry', () {
+    test('dot keeps a clear gap to the label from t=0', () {
+      // Widest label "1000 W" at 12 pt is roughly 45 px; the
+      // geometry must hold for 0 W and three digits alike, since
+      // the reserve never depends on the current value.
+      for (final width in [320.0, 360.0, 393.0]) {
+        final g = powerLineHeadGeometry(width: width, labelWidth: 45);
+        expect(g.labelX - g.headX, greaterThanOrEqualTo(18));
+        expect(g.labelX + 45, lessThanOrEqualTo(width));
+        expect(g.headX, greaterThan(0));
+      }
+    });
+
+    test('large text scale widens the reserve, gap stays', () {
+      final normal = powerLineHeadGeometry(width: 360, labelWidth: 45);
+      final large = powerLineHeadGeometry(width: 360, labelWidth: 90);
+      expect(large.headX, lessThan(normal.headX));
+      expect(large.labelX - large.headX, greaterThanOrEqualTo(18));
+      expect(large.labelX + 90, lessThanOrEqualTo(360));
+    });
+  });
+
   group('powerScaleMax', () {
     test('floor of 200 W for gentle riding', () {
       expect(powerScaleMax([0, 80, 120]), 200);

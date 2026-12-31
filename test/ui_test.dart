@@ -118,6 +118,41 @@ void main() {
       expect(find.textContaining('0:00'), findsOneWidget);
     });
 
+    testWidgets('narrow width with large text scale does not overlap', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final c = TrainerController()
+        ..connected = true
+        ..powerWatts = 212
+        ..cadenceRpm = 88
+        ..virtualSpeedKmh = 34.2
+        ..distanceKm = 12.4;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 700),
+              textScaler: TextScaler.linear(1.6),
+            ),
+            child: Scaffold(
+              body: Column(children: [DataPanel(controller: c)]),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      // Every value cell stays inside the panel width.
+      final panel = tester.getRect(find.byType(DataPanel));
+      for (final text in ['34.2', '212', '12.4']) {
+        final rect = tester.getRect(find.textContaining(text));
+        expect(rect.left, greaterThanOrEqualTo(panel.left));
+        expect(rect.right, lessThanOrEqualTo(panel.right));
+      }
+    });
+
     testWidgets('long-press resets distance', (tester) async {
       final c = TrainerController()..distanceKm = 12.4;
       await tester.pumpWidget(wrap(DataPanel(controller: c)));
