@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -144,6 +145,58 @@ void main() {
     test('sub-second and negative durations clamp to whole seconds', () {
       expect(formatRideTime(const Duration(milliseconds: 1999)), '0:01');
       expect(formatRideTime(const Duration(seconds: -5)), '0:00');
+    });
+  });
+
+  group('disconnect / wakelock robustness', () {
+    test('no intents take effect while disconnecting', () {
+      final c = TrainerController()
+        ..connected = true
+        ..gear = 12
+        ..targetWatts = 150
+        ..disconnecting = true;
+      c.shift(1);
+      c.setTargetWatts(200);
+      c.setMode(RideMode.erg);
+      c.turnResistanceOff();
+      expect(c.gear, 12);
+      expect(c.targetWatts, 150);
+      expect(c.mode, RideMode.gears);
+      expect(c.resistanceOff, isFalse);
+      c.dispose();
+    });
+
+    test('wakelock enable finishing after drop disables again', () async {
+      var disables = 0;
+      final enableGate = Completer<void>();
+      final c = TrainerController(
+        wakelockEnable: () => enableGate.future,
+        wakelockDisable: () async => disables++,
+      )..connected = true;
+      // Session 0 is current; enabling hangs in flight...
+      final enabling = c.enableWakelockForSession(0);
+      // ...the link drops and cleanup runs (disable #1)...
+      c.debugCleanupConnection();
+      await Future<void>.delayed(Duration.zero);
+      expect(c.connected, isFalse);
+      final afterCleanup = disables;
+      expect(afterCleanup, greaterThanOrEqualTo(1));
+      // ...then enable finally completes: must disable again.
+      enableGate.complete();
+      await enabling;
+      expect(disables, afterCleanup + 1);
+      c.dispose();
+    });
+
+    test('wakelock stays on while session is alive', () async {
+      var disables = 0;
+      final c = TrainerController(
+        wakelockEnable: () async {},
+        wakelockDisable: () async => disables++,
+      )..connected = true;
+      await c.enableWakelockForSession(0);
+      expect(disables, 0);
+      c.dispose();
     });
   });
 

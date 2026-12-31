@@ -48,6 +48,40 @@ void main() {
       expect(c.mode, RideMode.gears);
     });
 
+    testWidgets('resistance off is visible on the home views', (tester) async {
+      final c = TrainerController()
+        ..connected = true
+        ..resistanceOff = true;
+      // Like HomeScreen: the view rebuilds on controller changes.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: c,
+              builder: (_, _) => GearsView(controller: c),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('Resistance off'), findsOneWidget);
+      expect(find.textContaining('of 24'), findsNothing);
+      // Shifting re-engages and the normal caption returns.
+      c.shift(1);
+      await tester.pump();
+      expect(c.resistanceOff, isFalse);
+      expect(find.textContaining('Resistance off'), findsNothing);
+      expect(find.textContaining('of 24'), findsOneWidget);
+
+      c.resistanceOff = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ErgView(controller: c)),
+        ),
+      );
+      expect(find.textContaining('Resistance off'), findsOneWidget);
+      c.dispose();
+    });
+
     testWidgets('power line spans the full width under the gear row', (
       tester,
     ) async {

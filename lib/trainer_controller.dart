@@ -209,6 +209,11 @@ class TrainerController extends ChangeNotifier {
   bool scanning = false;
   bool connecting = false;
   bool connected = false;
+
+  /// True while a user disconnect is in flight (neutral-grade
+  /// command, then link teardown). No new commands may be issued
+  /// in this window; they would race the teardown.
+  bool disconnecting = false;
   String status = 'Starting…';
   String? deviceName;
 
@@ -259,6 +264,7 @@ class TrainerController extends ChangeNotifier {
   /// Test hook: feeds one power reading like a trainer packet would.
   @visibleForTesting
   void debugSimulatePower(double watts) {
+    _lastDataPacketElapsed = _elapsed();
     powerWatts = watts;
     _trackPowerForTimer(watts);
     if (!isAutoPaused) _powerHistory.add(powerLineNow, watts);
@@ -291,13 +297,50 @@ class TrainerController extends ChangeNotifier {
   static const autoPauseAfter = Duration(seconds: 10);
   Duration? _zeroPowerSinceElapsed;
 
+  /// Last packet of any kind / last packet with power > 0, on the
+  /// monotonic clock. Auto-pause must also fire when data simply
+  /// stops arriving (trainer asleep, link silent) instead of
+  /// packets reporting 0 W.
+  Duration? _lastDataPacketElapsed;
+  Duration? _lastPositivePowerElapsed;
+
   /// Monotonic clock for ride time and distance integration. Wall
   /// clock changes (NTP, timezone, manual) must not invent or erase
   /// kilometres or minutes. Injectable for tests.
   final Stopwatch _stopwatch = Stopwatch()..start();
   final Duration Function()? _elapsedProvider;
 
-  TrainerController({this._elapsedProvider});
+  /// Injectable for tests; default to the platform wakelock.
+  final Future<void> Function() _wakelockEnable;
+  final Future<void> Function() _wakelockDisable;
+
+  TrainerController({
+    this._elapsedProvider,
+    Future<void> Function()? wakelockEnable,
+    Future<void> Function()? wakelockDisable,
+  }) : _wakelockEnable = wakelockEnable ?? WakelockPlus.enable,
+       _wakelockDisable = wakelockDisable ?? WakelockPlus.disable;
+
+  void _disableWakelock() {
+    try {
+      unawaited(_wakelockDisable().catchError((_) {}));
+    } catch (_) {}
+  }
+
+  /// Enables the wakelock for [session]. If the link dropped while
+  /// enabling was in flight, the cleanup's disable may already have
+  /// run — disable again so no wakelock survives a dead connection.
+  @visibleForTesting
+  Future<void> enableWakelockForSession(int session) async {
+    try {
+      await _wakelockEnable();
+    } catch (_) {
+      return;
+    }
+    if (!connected || !_commandQueue.isCurrent(session)) {
+      _disableWakelock();
+    }
+  }
 
   Duration _elapsed() => _elapsedProvider?.call() ?? _stopwatch.elapsed;
 
@@ -566,7 +609,7 @@ class TrainerController extends ChangeNotifier {
   // -------------------------------------------------------------- connect
 
   Future<void> connectTo(BleDevice device) async {
-    if (connecting || connected) return;
+    if (connecting || connected || disconnecting) return;
     // Claim the attempt synchronously, before any await, so a second
     // tap cannot start a competing attempt.
     connecting = true;
@@ -652,10 +695,20 @@ class TrainerController extends ChangeNotifier {
       // A trainer was chosen and connected: manual selection ends.
       _manualSelectionRequired = false;
       await _prefs?.setString('lastDeviceId', device.deviceId);
+      // The link can drop during these awaits; cleanup has then
+      // already run and this attempt must not resurrect state,
+      // status, wakelock or commands for a dead connection.
+      if (attempt != _connectAttempt || !_commandQueue.isCurrent(session)) {
+        return;
+      }
       await _prefs?.setString('lastDeviceName', deviceName!);
-      try {
-        await WakelockPlus.enable();
-      } catch (_) {}
+      if (attempt != _connectAttempt || !_commandQueue.isCurrent(session)) {
+        return;
+      }
+      await enableWakelockForSession(session);
+      if (attempt != _connectAttempt || !_commandQueue.isCurrent(session)) {
+        return;
+      }
       _setStatus('Connected to $deviceName');
 
       _reportCommandResult(
@@ -721,6 +774,9 @@ class TrainerController extends ChangeNotifier {
     speedKmh = null;
     virtualSpeedKmh = null;
     _lastSpeedElapsed = null;
+    _zeroPowerSinceElapsed = null;
+    _lastDataPacketElapsed = null;
+    _lastPositivePowerElapsed = null;
     _pauseRideTimer();
     if (_pendingResponse != null && !_pendingResponse!.isCompleted) {
       _pendingResponse!.complete(null);
@@ -735,10 +791,12 @@ class TrainerController extends ChangeNotifier {
     _dataSub = null;
     _responseSub = null;
     _connectionSub = null;
-    try {
-      unawaited(WakelockPlus.disable());
-    } catch (_) {}
+    _disableWakelock();
   }
+
+  /// Test hook for the shared teardown.
+  @visibleForTesting
+  void debugCleanupConnection() => _cleanupConnection();
 
   void _onDisconnected() {
     if (!connected && !connecting) return;
@@ -752,39 +810,50 @@ class TrainerController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    if (!connected || _device == null) return;
+    if (!connected || _device == null || disconnecting) return;
     final session = _commandQueue.session;
     final device = _device!;
     _userDisconnect = true;
+    // From here on no new commands: shifting etc. during teardown
+    // must not race the neutral-grade command or the link drop.
+    disconnecting = true;
+    notifyListeners();
     _ergDebounce?.cancel();
     _ergDebounce = null;
-    // Best effort: leave the trainer at a neutral grade. Commands
-    // queued behind this one belong to the ending session and are
-    // discarded by the cleanup, never sent afterwards.
     try {
-      await _sendCommand(
-        setSimulationCommand(gradePercent: 0),
-        'Neutral grade before disconnect',
-      ).timeout(const Duration(seconds: 3));
-    } catch (_) {}
-    final teardown = () async {
+      // Best effort: leave the trainer at a neutral grade. This is
+      // the one command allowed while disconnecting; anything
+      // queued behind it belongs to the ending session and is
+      // discarded by the cleanup, never sent afterwards.
       try {
-        await device.disconnect().timeout(const Duration(seconds: 5));
-      } catch (_) {
-        // State is cleared below either way.
-      }
-    }();
-    _pendingTeardown = teardown;
-    await teardown;
-    if (identical(_pendingTeardown, teardown)) _pendingTeardown = null;
-    // The connection stream normally reports this; if it does not,
-    // clear the state here instead of staying "connected" forever.
-    // Only for this session: a newer connection must not be cleared.
-    if (connected && _commandQueue.isCurrent(session)) _onDisconnected();
+        await _sendCommand(
+          setSimulationCommand(gradePercent: 0),
+          'Neutral grade before disconnect',
+          allowWhileDisconnecting: true,
+        ).timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      final teardown = () async {
+        try {
+          await device.disconnect().timeout(const Duration(seconds: 5));
+        } catch (_) {
+          // State is cleared below either way.
+        }
+      }();
+      _pendingTeardown = teardown;
+      await teardown;
+      if (identical(_pendingTeardown, teardown)) _pendingTeardown = null;
+      // The connection stream normally reports this; if it does not,
+      // clear the state here instead of staying "connected" forever.
+      // Only for this session: a newer connection must not be cleared.
+      if (connected && _commandQueue.isCurrent(session)) _onDisconnected();
+    } finally {
+      disconnecting = false;
+      notifyListeners();
+    }
   }
 
   Future<void> reconnect() async {
-    if (connected || connecting) return;
+    if (connected || connecting || disconnecting) return;
     candidates = [];
     // After "Switch trainer" without a selection, Reconnect searches
     // again but still connects nothing automatically.
@@ -796,7 +865,7 @@ class TrainerController extends ChangeNotifier {
   /// tap the right trainer from the list in peace. The tapped trainer
   /// becomes the new saved one (see [connectTo]).
   Future<void> switchTrainer() async {
-    if (connecting) return;
+    if (connecting || disconnecting) return;
     // Manual from now on, until a trainer is chosen and connected —
     // even if this scan times out and the user taps Reconnect.
     _manualSelectionRequired = true;
@@ -944,6 +1013,7 @@ class TrainerController extends ChangeNotifier {
   }
 
   void _onIndoorBikeData(Uint8List data) {
+    _lastDataPacketElapsed = _elapsed();
     final parsed = parseIndoorBikeData(data);
     if (parsed.cadenceRpm != null) cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
@@ -954,9 +1024,13 @@ class TrainerController extends ChangeNotifier {
       // auto-paused, 0 W packets add nothing — the line is frozen.
       _trackPowerForTimer(powerWatts!);
       if (!isAutoPaused) _powerHistory.add(powerLineNow, powerWatts!);
-    } else {
-      _trackPowerForTimer(powerWatts ?? 0);
+    } else if (powerWatts == null || powerWatts == 0) {
+      _trackPowerForTimer(0);
     }
+    // Packets without a power field prove the link is alive but
+    // not that the rider pedals: the stale power value must not
+    // keep the timer (or auto-pause) alive — checkAutoPause sees
+    // the ageing last-positive timestamp on the 1 s tick.
     _updateVirtualSpeed();
     notifyListeners();
   }
@@ -964,7 +1038,16 @@ class TrainerController extends ChangeNotifier {
   /// Queues a control point write in the current session and waits
   /// for its indication. Returns the response, or null on timeout,
   /// write failure, or when the session ended before it ran.
-  Future<ControlPointResponse?> _sendCommand(Uint8List command, String label) {
+  Future<ControlPointResponse?> _sendCommand(
+    Uint8List command,
+    String label, {
+    bool allowWhileDisconnecting = false,
+  }) {
+    // While disconnecting, only the neutral-grade command may go
+    // out; everything else is dropped instead of racing teardown.
+    if (disconnecting && !allowWhileDisconnecting) {
+      return Future<ControlPointResponse?>.value(null);
+    }
     return _commandQueue.enqueue(
       (session) => _sendCommandNow(command, label, session: session),
     );
@@ -1066,7 +1149,7 @@ class TrainerController extends ChangeNotifier {
   }
 
   Future<void> _applyCurrentMode() async {
-    if (!connected) return;
+    if (!connected || disconnecting) return;
     final ControlPointResponse? response;
     final String what;
     if (resistanceOff) {
@@ -1094,6 +1177,7 @@ class TrainerController extends ChangeNotifier {
   // ---------------------------------------------------------------- intents
 
   void shift(int delta) {
+    if (disconnecting) return;
     final newGear = (gear + delta).clamp(1, 24);
     if (newGear == gear && !resistanceOff) return;
     gear = newGear;
@@ -1105,6 +1189,7 @@ class TrainerController extends ChangeNotifier {
   }
 
   void setTargetWatts(int watts) {
+    if (disconnecting) return;
     targetWatts = watts.clamp(50, 1000);
     resistanceOff = false;
     unawaited(_prefs?.setInt('targetWatts', targetWatts));
@@ -1120,6 +1205,7 @@ class TrainerController extends ChangeNotifier {
   }
 
   void setMode(RideMode newMode) {
+    if (disconnecting) return;
     // Tapping the current mode while resistance is off (the "Off"
     // segment) must re-engage it, not be a no-op.
     if (mode == newMode && !resistanceOff) return;
@@ -1135,6 +1221,7 @@ class TrainerController extends ChangeNotifier {
     if (!connected) return;
     if (watts > 0) {
       _zeroPowerSinceElapsed = null;
+      _lastPositivePowerElapsed = _elapsed();
       _startRideTimer();
     } else {
       _zeroPowerSinceElapsed ??= _elapsed();
@@ -1142,19 +1229,38 @@ class TrainerController extends ChangeNotifier {
     }
   }
 
-  /// Pauses the ride timer when power has been 0 for more than
-  /// [autoPauseAfter]. Called on data packets and the 1 s tick, so
-  /// it also fires when packets keep arriving with 0 W.
+  /// Pauses the ride timer when there has been no power for more
+  /// than [autoPauseAfter]: packets reporting 0 W, packets without
+  /// a power field, or no packets at all (trainer asleep, silent
+  /// link). Called on data packets and the 1 s tick; the tick is
+  /// what fires it when data stops arriving entirely. Resumes on
+  /// the next power > 0 (see [_trackPowerForTimer]).
   @visibleForTesting
   void checkAutoPause() {
-    final since = _zeroPowerSinceElapsed;
-    if (since == null || _rideTimerStartedElapsed == null) return;
-    if (_elapsed() - since > autoPauseAfter) {
+    if (_rideTimerStartedElapsed == null) return;
+    final now = _elapsed();
+    bool stale(Duration? since) =>
+        since != null && now - since > autoPauseAfter;
+    // Zero-power packets: count from the first 0 W. Silence (or
+    // power-less packets) after pedalling: count from the last
+    // positive reading / last packet, whichever is older evidence
+    // that pedalling stopped. A fresh 0 W packet after a long
+    // silence does not restart the clock — the pause was already
+    // due during the silence.
+    final zeroStale = stale(_zeroPowerSinceElapsed);
+    final positiveStale =
+        stale(_lastPositivePowerElapsed) &&
+        (_zeroPowerSinceElapsed == null ||
+            _lastPositivePowerElapsed!.compareTo(_zeroPowerSinceElapsed!) <= 0);
+    final dataStale = stale(_lastDataPacketElapsed);
+    if (zeroStale || positiveStale || dataStale) {
       // Final sample at the freeze point, then the power line
       // freezes together with the ride timer.
       _powerHistory.add(powerLineNow, 0);
       _powerLinePausedSinceElapsed = _elapsed();
       _pauseRideTimer();
+      // Freeze UI/animation now, not at the next packet/tick.
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -1197,6 +1303,10 @@ class TrainerController extends ChangeNotifier {
     _zeroPowerSinceElapsed = null;
     if (_rideTimerStartedElapsed != null) {
       _rideTimerStartedElapsed = _elapsed();
+      // Grace period: auto-pause must not fire immediately after a
+      // reset just because the last positive reading is old.
+      _lastPositivePowerElapsed = _elapsed();
+      _lastDataPacketElapsed = _elapsed();
     }
     notifyListeners();
   }
@@ -1218,6 +1328,7 @@ class TrainerController extends ChangeNotifier {
   }
 
   void turnResistanceOff() {
+    if (disconnecting) return;
     resistanceOff = true;
     _updateVirtualSpeed();
     notifyListeners();
@@ -1235,6 +1346,7 @@ class TrainerController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _commandQueue.invalidateSession();
+    _disableWakelock();
     _candidateTimer?.cancel();
     _scanTimer?.cancel();
     _ergDebounce?.cancel();

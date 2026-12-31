@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shift42/main.dart';
@@ -183,6 +185,8 @@ void main() {
       c.debugSimulatePower(150);
       expect(c.isRideTimerRunning, isTrue);
       elapsed += const Duration(seconds: 60);
+      // Still pedalling at t=60 (packets kept arriving), then coast.
+      c.debugSimulatePower(150);
       c.debugSimulatePower(0);
       // Short coasting still counts.
       elapsed += const Duration(seconds: 9);
@@ -328,6 +332,114 @@ void main() {
       expect(tester.widget<Text>(gearCaption).maxLines, 1);
       expect(tester.getCenter(gearCaption).dx, closeTo(160, 1));
       expect(tester.takeException(), isNull);
+      c.dispose();
+    });
+
+    test('painter survives label taller than the line box', () {
+      // Very large system text scale: label height > box height
+      // must not make clamp throw (lower bound above upper bound).
+      final painter = PowerLinePainter(
+        samples: const [PowerSample(Duration.zero, 100)],
+        now: Duration.zero,
+        scaleMax: 200,
+        headWatts: 100,
+        labelWatts: 100,
+        pulseActive: true,
+        pingPhase: 0.2,
+        textScaler: const TextScaler.linear(10),
+      );
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      expect(() => painter.paint(canvas, const Size(360, 72)), returnsNormally);
+      recorder.endRecording().dispose();
+    });
+
+    testWidgets('huge text scale does not crash the power line', (
+      tester,
+    ) async {
+      final c = TrainerController()..connected = true;
+      c.debugSimulatePower(180);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 800),
+              textScaler: TextScaler.linear(4),
+            ),
+            child: Scaffold(body: GearsView(controller: c)),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.takeException(), isNull);
+      c.dispose();
+    });
+
+    test('auto-pause when data stops arriving entirely', () {
+      var elapsed = Duration.zero;
+      final c = TrainerController(elapsedProvider: () => elapsed)
+        ..connected = true;
+      c.debugSimulatePower(150);
+      expect(c.isRideTimerRunning, isTrue);
+      // No more packets at all: the 1 s tick's check must pause.
+      elapsed += const Duration(seconds: 9);
+      c.checkAutoPause();
+      expect(c.isRideTimerRunning, isTrue);
+      elapsed += const Duration(seconds: 2);
+      c.checkAutoPause();
+      expect(c.isRideTimerRunning, isFalse);
+      expect(c.isAutoPaused, isTrue);
+      // Resume on pedalling again.
+      c.debugSimulatePower(120);
+      expect(c.isAutoPaused, isFalse);
+      expect(c.isRideTimerRunning, isTrue);
+      c.dispose();
+    });
+
+    testWidgets('animation rests while idle, disconnected, auto-paused', (
+      tester,
+    ) async {
+      var elapsed = Duration.zero;
+      final c = TrainerController(elapsedProvider: () => elapsed)
+        ..connected = true;
+      // Connected but idle (0 W, timer never started): static.
+      c.debugSimulatePower(0);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GearsView(controller: c)),
+        ),
+      );
+      double phase() =>
+          (tester
+                      .widget<CustomPaint>(
+                        find.descendant(
+                          of: find.byType(PowerLine),
+                          matching: find.byType(CustomPaint),
+                        ),
+                      )
+                      .painter!
+                  as PowerLinePainter)
+              .pingPhase;
+      final idlePhase = phase();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(phase(), idlePhase);
+
+      // Pedalling: phase advances.
+      c.debugSimulatePower(180);
+      await tester.pump(const Duration(milliseconds: 100));
+      final ridingPhase = phase();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(phase(), isNot(ridingPhase));
+
+      // Auto-pause freezes animation with the line.
+      c.debugSimulatePower(0);
+      elapsed += const Duration(seconds: 11);
+      c.checkAutoPause();
+      expect(c.isAutoPaused, isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      final pausedPhase = phase();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(phase(), pausedPhase);
       c.dispose();
     });
   });

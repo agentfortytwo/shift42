@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 22;
+const int appBuildNumber = 23;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -691,9 +691,13 @@ class _BigRollingNumber extends StatelessWidget {
 /// Caption under the big number: centred, one line, shrinks to fit
 /// the middle column so it never wraps or hides behind the buttons.
 class _CenterCaption extends StatelessWidget {
-  const _CenterCaption(this.text);
+  const _CenterCaption(this.text, {this.highlight = false});
 
   final String text;
+
+  /// Orange instead of grey, e.g. while resistance is off so the
+  /// state cannot be overlooked on the home screen.
+  final bool highlight;
 
   @override
   Widget build(BuildContext context) {
@@ -706,7 +710,11 @@ class _CenterCaption extends StatelessWidget {
           maxLines: 1,
           softWrap: false,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 16, color: Colors.white60),
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: highlight ? FontWeight.w700 : FontWeight.normal,
+            color: highlight ? const Color(0xFFFF7A1A) : Colors.white60,
+          ),
         ),
       ),
     );
@@ -749,8 +757,15 @@ class GearsView extends StatelessWidget {
                         ),
                       ),
                       _BigRollingNumber(value: c.gear),
+                      // Resistance off must be visible here, not only
+                      // in Settings: the gear number alone would
+                      // claim a resistance the trainer is not set to.
                       _CenterCaption(
-                        'of 24 · grade ${c.currentGrade.toStringAsFixed(1)} %',
+                        c.resistanceOff
+                            ? 'Resistance off · shift to re-engage'
+                            : 'of 24 · grade '
+                                  '${c.currentGrade.toStringAsFixed(1)} %',
+                        highlight: c.resistanceOff,
                       ),
                     ],
                   ),
@@ -812,7 +827,12 @@ class ErgView extends StatelessWidget {
                         ),
                       ),
                       _BigRollingNumber(value: c.targetWatts),
-                      const _CenterCaption('watts · hold −/+ for bigger jumps'),
+                      _CenterCaption(
+                        c.resistanceOff
+                            ? 'Resistance off · tap −/+ to re-engage'
+                            : 'watts · hold −/+ for bigger jumps',
+                        highlight: c.resistanceOff,
+                      ),
                     ],
                   ),
                 ),
@@ -866,20 +886,54 @@ class _PowerLineState extends State<PowerLine>
   int? _labelWatts;
   Duration? _labelAt;
 
+  /// Stops the ticker once a disconnected line has run out, even
+  /// though no further controller notification arrives then.
+  Timer? _runoutTimer;
+
   bool get _shouldAnimate {
     final c = widget.controller;
     // Auto-pause freezes the line with the ride timer.
     if (c.isAutoPaused) return false;
-    if (c.connected) return true;
-    // After disconnect let the line run out to the left, then rest.
+    // Pedalling: ping plus wandering line.
+    if (c.powerPulseActive) return true;
     final samples = c.powerSamples;
-    return samples.isNotEmpty &&
-        c.powerLineNow - samples.last.at < const Duration(seconds: 60);
+    if (samples.isEmpty) return false;
+    // Nothing of the last minute is on screen any more.
+    if (c.powerLineNow - samples.last.at >= const Duration(seconds: 60)) {
+      return false;
+    }
+    if (c.connected) {
+      // Coasting with the timer running: the line still wanders.
+      // Connected but idle (before the ride, 0 W, timer stopped)
+      // the picture is static — no ticker burning battery; new
+      // packets rebuild via the controller notification anyway.
+      return c.isRideTimerRunning;
+    }
+    // After disconnect let a non-flat line run out to the left,
+    // then rest. A flat 0 W line has nothing to animate.
+    return c.smoothedPowerWatts > 0.5 || samples.any((s) => s.watts > 0.5);
   }
 
   void _syncAnimation() {
+    _runoutTimer?.cancel();
+    _runoutTimer = null;
     if (_shouldAnimate) {
       if (!_ping.isAnimating) _ping.repeat();
+      final c = widget.controller;
+      if (!c.connected && c.powerSamples.isNotEmpty) {
+        // Wake up when the run-out ends and stop the ticker; one
+        // final repaint leaves the flat line on screen.
+        final remaining =
+            const Duration(seconds: 60) -
+            (c.powerLineNow - c.powerSamples.last.at);
+        if (remaining > Duration.zero) {
+          _runoutTimer = Timer(remaining, () {
+            if (!mounted) return;
+            _syncAnimation();
+            setState(() {});
+          });
+        }
+      }
     } else if (_ping.isAnimating) {
       _ping.stop();
     }
@@ -893,7 +947,18 @@ class _PowerLineState extends State<PowerLine>
   }
 
   @override
+  void didUpdateWidget(PowerLine oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncAnimation);
+      widget.controller.addListener(_syncAnimation);
+      _syncAnimation();
+    }
+  }
+
+  @override
   void dispose() {
+    _runoutTimer?.cancel();
     widget.controller.removeListener(_syncAnimation);
     _ping.dispose();
     super.dispose();
@@ -1006,7 +1071,8 @@ class PowerLinePainter extends CustomPainter {
     widest.dispose();
     final right = geometry.headX;
     const top = 22.0;
-    final bottom = size.height - 10;
+    // Keep the plot area positive even in a very short box.
+    final bottom = math.max(top + 1, size.height - 10);
 
     double xFor(Duration at) {
       final age = (now - at).inMicroseconds / _window.inMicroseconds;
@@ -1071,10 +1137,12 @@ class PowerLinePainter extends CustomPainter {
     // inside. A dark halo behind it masks the line and the ping
     // ring, so nothing ever strikes through the text.
     final labelX = geometry.labelX;
-    final labelY = (head.dy - label.height / 2).clamp(
-      0.0,
-      size.height - label.height,
-    );
+    // At very large text scale the label can be taller than the
+    // line box; clamp's upper bound must never drop below 0 or it
+    // throws. The label then starts at the top and is clipped by
+    // the canvas instead of crashing the paint.
+    final maxLabelY = math.max(0.0, size.height - label.height);
+    final labelY = (head.dy - label.height / 2).clamp(0.0, maxLabelY);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(
