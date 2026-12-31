@@ -178,5 +178,16 @@ void main() {
       expect(off.distanceKm, 1.5);
       off.dispose();
     });
+
+    test('rider weight goes down to 20 kg for children', () {
+      final c = TrainerController();
+      c.setRiderWeightKg(25);
+      expect(c.riderWeightKg, 25);
+      c.setRiderWeightKg(20);
+      expect(c.riderWeightKg, 20);
+      c.setRiderWeightKg(10);
+      expect(c.riderWeightKg, 20);
+      c.dispose();
+    });
   });
 }

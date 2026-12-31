@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 16;
+const int appBuildNumber = 17;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1078,9 +1078,9 @@ class SettingsScreen extends StatelessWidget {
               ),
               Slider(
                 value: c.riderWeightKg,
-                min: 40,
+                min: 20,
                 max: 150,
-                divisions: 110,
+                divisions: 130,
                 label: '${c.riderWeightKg.toStringAsFixed(0)} kg',
                 onChanged: c.setRiderWeightKg,
               ),

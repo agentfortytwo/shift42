@@ -349,7 +349,7 @@ class TrainerController extends ChangeNotifier {
     gear = (_prefs!.getInt('gear') ?? 12).clamp(1, 24);
     targetWatts = (_prefs!.getInt('targetWatts') ?? 150).clamp(50, 1000);
     difficulty = (_prefs!.getDouble('difficulty') ?? 0.7).clamp(0.3, 1.2);
-    riderWeightKg = (_prefs!.getDouble('riderWeightKg') ?? 75).clamp(40, 150);
+    riderWeightKg = (_prefs!.getDouble('riderWeightKg') ?? 75).clamp(20, 150);
     _loadTrainerAliases();
     _availabilitySub = UniversalBle.availabilityStream.listen((state) {
       if (state == AvailabilityState.poweredOff && !connected) {
@@ -1104,7 +1104,7 @@ class TrainerController extends ChangeNotifier {
   }
 
   void setRiderWeightKg(double value) {
-    riderWeightKg = value.clamp(40, 150);
+    riderWeightKg = value.clamp(20, 150);
     unawaited(_prefs?.setDouble('riderWeightKg', riderWeightKg));
     _updateVirtualSpeed();
     notifyListeners();
