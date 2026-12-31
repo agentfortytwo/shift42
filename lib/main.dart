@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 20;
+const int appBuildNumber = 21;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -842,7 +842,8 @@ class ErgView extends StatelessWidget {
 /// time passes, with a dot and the current watts at its head. No
 /// axis, no scale — more pedalling, line rises; less, it sinks.
 /// While pedalling with the ride timer running the dot sends a
-/// sonar ping (expanding, fading ring) about once a second.
+/// sonar ping: one expanding, fading ring, then a short rest —
+/// a calm ping roughly every 1.4 seconds, no permanent pulsing.
 class PowerLine extends StatefulWidget {
   const PowerLine({super.key, required this.controller});
 
@@ -856,7 +857,7 @@ class _PowerLineState extends State<PowerLine>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ping = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 1),
+    duration: const Duration(milliseconds: 1400),
   );
 
   /// Watt label value, refreshed at most twice a second from the
@@ -904,42 +905,48 @@ class _PowerLineState extends State<PowerLine>
     final compact = MediaQuery.sizeOf(context).height < 560;
     return Semantics(
       label: 'Power graph, ${c.smoothedPowerWatts.round()} watts',
-      child: SizedBox(
-        height: compact ? 48 : 72,
-        width: double.infinity,
-        child: AnimatedBuilder(
-          animation: _ping,
-          builder: (context, _) {
-            final now = c.powerLineNow;
-            if (_labelWatts == null ||
-                _labelAt == null ||
-                now - _labelAt! >= const Duration(milliseconds: 500)) {
-              _labelWatts = c.smoothedPowerWatts.round();
-              _labelAt = now;
-            }
-            return CustomPaint(
-              painter: PowerLinePainter(
-                samples: c.powerSamples,
-                now: now,
-                scaleMax: c.powerScaleMaxWatts,
-                headWatts: c.smoothedPowerWatts,
-                labelWatts: _labelWatts!,
-                pulseActive: c.powerPulseActive,
-                pingPhase: _ping.value,
-              ),
-            );
-          },
+      // Clear gap to the data panel below; the line used to stick
+      // to it. The freed mode-switch space pays for this.
+      child: Padding(
+        padding: EdgeInsets.only(bottom: compact ? 12 : 20),
+        child: SizedBox(
+          height: compact ? 48 : 72,
+          width: double.infinity,
+          child: AnimatedBuilder(
+            animation: _ping,
+            builder: (context, _) {
+              final now = c.powerLineNow;
+              if (_labelWatts == null ||
+                  _labelAt == null ||
+                  now - _labelAt! >= const Duration(milliseconds: 500)) {
+                _labelWatts = c.smoothedPowerWatts.round();
+                _labelAt = now;
+              }
+              return CustomPaint(
+                painter: PowerLinePainter(
+                  samples: c.powerSamples,
+                  now: now,
+                  scaleMax: c.powerScaleMaxWatts,
+                  headWatts: c.smoothedPowerWatts,
+                  labelWatts: _labelWatts!,
+                  pulseActive: c.powerPulseActive,
+                  pingPhase: _ping.value,
+                ),
+              );
+            },
+          ),
         ),
       ),
     );
   }
 }
 
-/// Sonar-ping ring for a phase in [0, 1): expands from the dot and
-/// fades out. Two rings half a cycle apart keep the ping clearly
-/// visible while pedalling.
+/// Sonar-ping ring for a phase in [0, 1) of the 1.4 s cycle: one
+/// ring expands and fades over the first ~1 s, then rests for the
+/// remaining ~0.4 s (alpha 0) before the next ping.
 ({double radius, double alpha}) pingRing(double phase) {
-  final t = phase % 1.0;
+  final t = (phase % 1.0) / 0.7;
+  if (t >= 1) return (radius: 22, alpha: 0);
   return (radius: 6 + 16 * t, alpha: (1 - t) * 0.9);
 }
 
@@ -1021,8 +1028,8 @@ class PowerLinePainter extends CustomPainter {
 
     final head = Offset(right, yFor(headWatts));
     if (pulseActive) {
-      for (final phase in [pingPhase, pingPhase + 0.5]) {
-        final ring = pingRing(phase);
+      final ring = pingRing(pingPhase);
+      if (ring.alpha > 0) {
         canvas.drawCircle(
           head,
           ring.radius,

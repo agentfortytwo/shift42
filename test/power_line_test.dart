@@ -194,17 +194,18 @@ void main() {
       c.dispose();
     });
 
-    test('ping ring expands and fades, clearly visible', () {
+    test('one ping ring expands, fades, then rests', () {
       final start = pingRing(0);
-      final mid = pingRing(0.5);
-      final end = pingRing(0.99);
+      final mid = pingRing(0.35);
+      final end = pingRing(0.69);
       expect(start.radius, 6);
       expect(start.alpha, closeTo(0.9, 0.001));
       expect(mid.radius, greaterThan(start.radius));
       expect(end.radius, greaterThan(20));
       expect(end.alpha, lessThan(0.05));
-      // Second ring half a cycle later wraps around.
-      expect(pingRing(1.25).radius, pingRing(0.25).radius);
+      // Rest of the cycle: no ring, no permanent pulsing.
+      expect(pingRing(0.85).alpha, 0);
+      expect(pingRing(0.99).alpha, 0);
     });
 
     testWidgets('ping phase advances while pedalling', (tester) async {
@@ -229,8 +230,8 @@ void main() {
       final first = phase();
       await tester.pump(const Duration(milliseconds: 300));
       expect(phase(), isNot(first));
-      // Taller line area after shortening the buttons.
-      expect(tester.getSize(find.byType(PowerLine)).height, 72);
+      // Line area plus clear gap to the data panel below.
+      expect(tester.getSize(find.byType(PowerLine)).height, 92);
       c.dispose();
     });
     testWidgets('watt label is smoothed and updates at most 2x/s', (
