@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 19;
+const int appBuildNumber = 20;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -688,6 +688,31 @@ class _BigRollingNumber extends StatelessWidget {
   }
 }
 
+/// Caption under the big number: centred, one line, shrinks to fit
+/// the middle column so it never wraps or hides behind the buttons.
+class _CenterCaption extends StatelessWidget {
+  const _CenterCaption(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          maxLines: 1,
+          softWrap: false,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 16, color: Colors.white60),
+        ),
+      ),
+    );
+  }
+}
+
 class GearsView extends StatelessWidget {
   const GearsView({super.key, required this.controller});
 
@@ -724,12 +749,8 @@ class GearsView extends StatelessWidget {
                         ),
                       ),
                       _BigRollingNumber(value: c.gear),
-                      Text(
+                      _CenterCaption(
                         'of 24 · grade ${c.currentGrade.toStringAsFixed(1)} %',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          color: Colors.white60,
-                        ),
                       ),
                     ],
                   ),
@@ -791,10 +812,7 @@ class ErgView extends StatelessWidget {
                         ),
                       ),
                       _BigRollingNumber(value: c.targetWatts),
-                      const Text(
-                        'watts · hold − / + for bigger jumps',
-                        style: TextStyle(fontSize: 16, color: Colors.white60),
-                      ),
+                      const _CenterCaption('watts · hold −/+ for bigger jumps'),
                     ],
                   ),
                 ),
@@ -820,7 +838,7 @@ class ErgView extends StatelessWidget {
 }
 
 /// The "power streamer": one orange line under the big number showing
-/// the last minute of smoothed (2 s mean) watts, wandering left as
+/// the last minute of smoothed (~3 s mean) watts, wandering left as
 /// time passes, with a dot and the current watts at its head. No
 /// axis, no scale — more pedalling, line rises; less, it sinks.
 /// While pedalling with the ride timer running the dot sends a
@@ -841,13 +859,21 @@ class _PowerLineState extends State<PowerLine>
     duration: const Duration(seconds: 1),
   );
 
+  /// Watt label value, refreshed at most twice a second from the
+  /// same smoothed value the line head shows, so it does not
+  /// jitter with every packet/frame.
+  int? _labelWatts;
+  Duration? _labelAt;
+
   bool get _shouldAnimate {
     final c = widget.controller;
+    // Auto-pause freezes the line with the ride timer.
+    if (c.isAutoPaused) return false;
     if (c.connected) return true;
     // After disconnect let the line run out to the left, then rest.
     final samples = c.powerSamples;
     return samples.isNotEmpty &&
-        c.elapsedNow - samples.last.at < const Duration(seconds: 60);
+        c.powerLineNow - samples.last.at < const Duration(seconds: 60);
   }
 
   void _syncAnimation() {
@@ -883,15 +909,26 @@ class _PowerLineState extends State<PowerLine>
         width: double.infinity,
         child: AnimatedBuilder(
           animation: _ping,
-          builder: (context, _) => CustomPaint(
-            painter: PowerLinePainter(
-              samples: c.powerSamples,
-              now: c.elapsedNow,
-              scaleMax: c.powerScaleMaxWatts,
-              pulseActive: c.powerPulseActive,
-              pingPhase: _ping.value,
-            ),
-          ),
+          builder: (context, _) {
+            final now = c.powerLineNow;
+            if (_labelWatts == null ||
+                _labelAt == null ||
+                now - _labelAt! >= const Duration(milliseconds: 500)) {
+              _labelWatts = c.smoothedPowerWatts.round();
+              _labelAt = now;
+            }
+            return CustomPaint(
+              painter: PowerLinePainter(
+                samples: c.powerSamples,
+                now: now,
+                scaleMax: c.powerScaleMaxWatts,
+                headWatts: c.smoothedPowerWatts,
+                labelWatts: _labelWatts!,
+                pulseActive: c.powerPulseActive,
+                pingPhase: _ping.value,
+              ),
+            );
+          },
         ),
       ),
     );
@@ -911,6 +948,8 @@ class PowerLinePainter extends CustomPainter {
     required this.samples,
     required this.now,
     required this.scaleMax,
+    required this.headWatts,
+    required this.labelWatts,
     required this.pulseActive,
     required this.pingPhase,
   });
@@ -918,6 +957,11 @@ class PowerLinePainter extends CustomPainter {
   final List<PowerSample> samples;
   final Duration now;
   final double scaleMax;
+
+  /// Smoothed head value (same source as [labelWatts], held steady
+  /// between packets — no per-frame decay saw-tooth).
+  final double headWatts;
+  final int labelWatts;
   final bool pulseActive;
   final double pingPhase;
 
@@ -940,16 +984,6 @@ class PowerLinePainter extends CustomPainter {
 
     double yFor(double watts) =>
         bottom - (watts / scaleMax).clamp(0.0, 1.0) * (bottom - top);
-
-    // Head value: after the last packet the 2 s mean sinks to zero,
-    // so a data pause or disconnect lets the line settle flat.
-    var headWatts = samples.isEmpty ? 0.0 : samples.last.watts;
-    if (samples.isNotEmpty) {
-      final ageSeconds = (now - samples.last.at).inMicroseconds / 1000000;
-      if (ageSeconds > 0) {
-        headWatts *= (1 - ageSeconds / 2).clamp(0.0, 1.0);
-      }
-    }
 
     final points = <Offset>[
       Offset(left, yFor(samples.isEmpty ? 0 : samples.first.watts)),
@@ -1003,7 +1037,7 @@ class PowerLinePainter extends CustomPainter {
 
     final label = TextPainter(
       text: TextSpan(
-        text: '${headWatts.round()} W',
+        text: '$labelWatts W',
         style: const TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w700,

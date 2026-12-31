@@ -12,8 +12,9 @@ class PowerSample {
 ///
 /// Each reading holds until the next one, so uneven packet rates do
 /// not skew the result. With less than a full window of data the mean
-/// covers what is there. This is the ~2 s smoothing that keeps the
-/// power line flowing instead of jittering with every pedal stroke.
+/// covers what is there. This is the first stage of the smoothing
+/// that keeps the power line flowing instead of jittering with
+/// every pedal stroke.
 double rollingMeanPower(
   List<PowerSample> raw,
   Duration now, {
@@ -50,12 +51,15 @@ double powerScaleMax(Iterable<double> values) {
 
 /// Smoothed power history for the last minute, fed with raw readings.
 ///
-/// Raw readings are kept just long enough for the 2 s mean; the
-/// smoothed samples are what the line draws.
+/// Two smoothing stages: a 3 s time-weighted mean of the raw
+/// readings, then an EMA (tau ~1.2 s) over that mean. Together the
+/// line and its watt label follow effort over ~2-3 s instead of
+/// wobbling with every pedal stroke. The smoothed samples are what
+/// the line draws; the label shows the same value.
 class PowerHistory {
   PowerHistory({
     this.window = const Duration(seconds: 60),
-    this.smoothing = const Duration(seconds: 2),
+    this.smoothing = const Duration(seconds: 3),
   });
 
   final Duration window;
@@ -63,11 +67,25 @@ class PowerHistory {
 
   final List<PowerSample> _raw = [];
   final List<PowerSample> _smoothed = [];
+  double? _ema;
+  double _scaleMax = 200;
+  Duration? _scaleAt;
 
   /// Smoothed samples, oldest first.
   List<PowerSample> get samples => List.unmodifiable(_smoothed);
 
   double get currentWatts => _smoothed.isEmpty ? 0 : _smoothed.last.watts;
+
+  /// Head value at [now]: the last smoothed sample, held steady
+  /// between packets. Only after a real data gap (> 1.5 s, e.g.
+  /// disconnect) does it sink to zero over the next 3 s — decaying
+  /// between normal packets made the head saw-tooth up and down.
+  double currentWattsAt(Duration now) {
+    if (_smoothed.isEmpty) return 0;
+    final ageSeconds = (now - _smoothed.last.at).inMicroseconds / 1000000;
+    if (ageSeconds <= 1.5) return currentWatts;
+    return currentWatts * (1 - (ageSeconds - 1.5) / 3).clamp(0.0, 1.0);
+  }
 
   bool get isEmpty => _smoothed.isEmpty;
 
@@ -75,11 +93,31 @@ class PowerHistory {
   Duration? ageAt(Duration now) =>
       _smoothed.isEmpty ? null : now - _smoothed.last.at;
 
-  double scaleMaxAt(Duration now) => powerScaleMax(
-    _smoothed.where((s) => now - s.at <= window).map((s) => s.watts),
-  );
+  /// Sticky scale: moves toward the window peak's scale at most
+  /// 60 W/s up and 15 W/s down, so the line does not jump when a
+  /// peak enters or leaves the minute window. Frozen [now] (auto-
+  /// pause) means a frozen scale.
+  double scaleMaxAt(Duration now) {
+    final target = powerScaleMax(
+      _smoothed
+          .where((s) => s.at <= now && now - s.at <= window)
+          .map((s) => s.watts),
+    );
+    final last = _scaleAt;
+    _scaleAt = now;
+    if (last == null) {
+      _scaleMax = math.max(_scaleMax, target);
+      return _scaleMax;
+    }
+    final dt = ((now - last).inMicroseconds / 1000000).clamp(0.0, 5.0);
+    final rate = target > _scaleMax ? 60.0 : 15.0;
+    final step = (target - _scaleMax).clamp(-rate * dt, rate * dt);
+    _scaleMax += step;
+    return _scaleMax;
+  }
 
   void add(Duration at, double watts) {
+    _scaleAt ??= at;
     _raw.add(PowerSample(at, watts));
     // Keep one sample before the smoothing window so its segment
     // still covers the window start.
@@ -87,7 +125,15 @@ class PowerHistory {
       _raw.removeAt(0);
     }
     final mean = rollingMeanPower(_raw, at, window: smoothing);
-    _smoothed.add(PowerSample(at, mean));
+    final previousAt = _smoothed.isEmpty ? null : _smoothed.last.at;
+    if (_ema == null || previousAt == null) {
+      _ema = mean;
+    } else {
+      final dt = math.max(0, (at - previousAt).inMicroseconds) / 1000000;
+      final alpha = 1 - math.exp(-dt / 1.2);
+      _ema = _ema! + (mean - _ema!) * alpha;
+    }
+    _smoothed.add(PowerSample(at, _ema!));
     while (_smoothed.length > 1 && at - _smoothed.first.at > window) {
       _smoothed.removeAt(0);
     }
@@ -96,5 +142,8 @@ class PowerHistory {
   void clear() {
     _raw.clear();
     _smoothed.clear();
+    _ema = null;
+    _scaleMax = 200;
+    _scaleAt = null;
   }
 }

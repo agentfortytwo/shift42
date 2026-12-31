@@ -225,15 +225,30 @@ class TrainerController extends ChangeNotifier {
   double? powerWatts;
   double? cadenceRpm;
 
-  /// Smoothed (2 s mean) power history of the last minute for the
-  /// power line under the gear number. Fed on the monotonic clock;
-  /// on disconnect the line runs out to the left and goes flat.
+  /// Smoothed (~3 s mean + EMA) power history of the last minute
+  /// for the power line under the gear number. Fed on the power-
+  /// line clock (see [powerLineNow]); on disconnect the line runs
+  /// out to the left and goes flat.
   final PowerHistory _powerHistory = PowerHistory();
 
   List<PowerSample> get powerSamples => _powerHistory.samples;
-  double get smoothedPowerWatts => _powerHistory.currentWatts;
-  double get powerScaleMaxWatts => _powerHistory.scaleMaxAt(_elapsed());
-  Duration get elapsedNow => _elapsed();
+  double get smoothedPowerWatts => _powerHistory.currentWattsAt(powerLineNow);
+  double get powerScaleMaxWatts => _powerHistory.scaleMaxAt(powerLineNow);
+
+  /// Clock for the power line: monotonic elapsed minus auto-paused
+  /// time. While auto-paused it stands still, so the line freezes
+  /// with the ride timer instead of wandering on; on resume it
+  /// continues where it froze, with no gap or jump.
+  Duration get powerLineNow {
+    var now = _elapsed() - _powerLinePausedTotal;
+    final since = _powerLinePausedSinceElapsed;
+    if (since != null) now -= _elapsed() - since;
+    return now.isNegative ? Duration.zero : now;
+  }
+
+  bool get isAutoPaused => _powerLinePausedSinceElapsed != null;
+  Duration _powerLinePausedTotal = Duration.zero;
+  Duration? _powerLinePausedSinceElapsed;
   bool get isRideTimerRunning => _rideTimerStartedElapsed != null;
 
   /// The power line's dot pings while the rider pedals and the ride
@@ -245,8 +260,8 @@ class TrainerController extends ChangeNotifier {
   @visibleForTesting
   void debugSimulatePower(double watts) {
     powerWatts = watts;
-    _powerHistory.add(_elapsed(), watts);
     _trackPowerForTimer(watts);
+    if (!isAutoPaused) _powerHistory.add(powerLineNow, watts);
     notifyListeners();
   }
 
@@ -693,7 +708,14 @@ class TrainerController extends ChangeNotifier {
     _controlPoint = null;
     deviceName = null;
     deviceId = null;
-    if (powerWatts != null) _powerHistory.add(_elapsed(), 0);
+    // Disconnect ends any auto-pause freeze: the line clock runs
+    // again from where it froze, so the line runs out normally.
+    final pausedSince = _powerLinePausedSinceElapsed;
+    if (pausedSince != null) {
+      _powerLinePausedTotal += _elapsed() - pausedSince;
+      _powerLinePausedSinceElapsed = null;
+    }
+    if (powerWatts != null) _powerHistory.add(powerLineNow, 0);
     powerWatts = null;
     cadenceRpm = null;
     speedKmh = null;
@@ -923,13 +945,18 @@ class TrainerController extends ChangeNotifier {
 
   void _onIndoorBikeData(Uint8List data) {
     final parsed = parseIndoorBikeData(data);
-    if (parsed.powerWatts != null) {
-      powerWatts = parsed.powerWatts!.toDouble();
-      _powerHistory.add(_elapsed(), powerWatts!);
-    }
     if (parsed.cadenceRpm != null) cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
-    _trackPowerForTimer(powerWatts ?? 0);
+    if (parsed.powerWatts != null) {
+      powerWatts = parsed.powerWatts!.toDouble();
+      // Track first: pedalling resumes timer and power line, then
+      // the reading lands on the (unfrozen) power-line clock. While
+      // auto-paused, 0 W packets add nothing — the line is frozen.
+      _trackPowerForTimer(powerWatts!);
+      if (!isAutoPaused) _powerHistory.add(powerLineNow, powerWatts!);
+    } else {
+      _trackPowerForTimer(powerWatts ?? 0);
+    }
     _updateVirtualSpeed();
     notifyListeners();
   }
@@ -1123,11 +1150,20 @@ class TrainerController extends ChangeNotifier {
     final since = _zeroPowerSinceElapsed;
     if (since == null || _rideTimerStartedElapsed == null) return;
     if (_elapsed() - since > autoPauseAfter) {
+      // Final sample at the freeze point, then the power line
+      // freezes together with the ride timer.
+      _powerHistory.add(powerLineNow, 0);
+      _powerLinePausedSinceElapsed = _elapsed();
       _pauseRideTimer();
     }
   }
 
   void _startRideTimer() {
+    final pausedSince = _powerLinePausedSinceElapsed;
+    if (pausedSince != null) {
+      _powerLinePausedTotal += _elapsed() - pausedSince;
+      _powerLinePausedSinceElapsed = null;
+    }
     if (_rideTimerStartedElapsed != null) return;
     _rideTimerStartedElapsed = _elapsed();
     // One rebuild per second so the displayed time counts up; no tick

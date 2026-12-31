@@ -44,13 +44,63 @@ void main() {
       final h = PowerHistory();
       h.add(Duration.zero, 0);
       h.add(const Duration(seconds: 1), 200);
-      // 2 s mean at t=1: 0 W held 1 s, 200 W just arrived.
+      // 3 s mean at t=1: 0 W held 1 s, 200 W just arrived.
       expect(h.currentWatts, 0);
       h.add(const Duration(seconds: 2), 200);
-      expect(h.currentWatts, 100);
+      // Mean is 100 W, EMA still on its way there: clearly below.
+      expect(h.currentWatts, greaterThan(30));
+      expect(h.currentWatts, lessThan(80));
       h.add(const Duration(seconds: 70), 200);
       expect(h.samples.first.at, const Duration(seconds: 70));
       expect(h.scaleMaxAt(const Duration(seconds: 70)), 200);
+    });
+
+    test('step response is slow: no wobble, settles in ~3 s', () {
+      final h = PowerHistory();
+      h.add(Duration.zero, 0);
+      // Jump to 300 W, packets every 250 ms.
+      for (var i = 1; i <= 4; i++) {
+        h.add(Duration(milliseconds: 250 * i), 300);
+      }
+      // After 1 s the smoothed value is still well below target.
+      expect(h.currentWatts, greaterThan(40));
+      expect(h.currentWatts, lessThan(180));
+      for (var i = 5; i <= 24; i++) {
+        h.add(Duration(milliseconds: 250 * i), 300);
+      }
+      // After 6 s it has settled near 300 W.
+      expect(h.currentWatts, greaterThan(270));
+      expect(h.currentWatts, lessThanOrEqualTo(300));
+    });
+
+    test('head value held between packets, sinks only on real gap', () {
+      final h = PowerHistory();
+      for (var i = 0; i <= 12; i++) {
+        h.add(Duration(milliseconds: 250 * i), 200);
+      }
+      final head = h.currentWatts;
+      // Normal packet gap: no decay saw-tooth.
+      expect(h.currentWattsAt(const Duration(milliseconds: 3400)), head);
+      expect(h.currentWattsAt(const Duration(milliseconds: 4400)), head);
+      // Long gap (disconnect): sinks toward zero.
+      expect(
+        h.currentWattsAt(const Duration(seconds: 8)),
+        lessThan(head * 0.5),
+      );
+      expect(h.currentWattsAt(const Duration(seconds: 30)), 0);
+    });
+
+    test('scale is sticky instead of jumping with the peak', () {
+      final h = PowerHistory();
+      for (var i = 0; i <= 12; i++) {
+        h.add(Duration(milliseconds: 250 * i), 400);
+      }
+      expect(h.scaleMaxAt(Duration.zero), 200);
+      final first = h.scaleMaxAt(const Duration(seconds: 3));
+      final later = h.scaleMaxAt(const Duration(milliseconds: 3500));
+      // Rising toward the peak scale, at most 60 W per second.
+      expect(later - first, lessThanOrEqualTo(30));
+      expect(later, greaterThan(first));
     });
   });
 
@@ -121,13 +171,26 @@ void main() {
       expect(c.isRideTimerRunning, isFalse);
       expect(c.powerPulseActive, isFalse);
       final pausedAt = c.rideTime;
+      // The power line freezes with the timer.
+      expect(c.isAutoPaused, isTrue);
+      final frozenNow = c.powerLineNow;
+      final frozenSamples = c.powerSamples.length;
       elapsed += const Duration(minutes: 10);
       expect(c.rideTime, pausedAt);
+      expect(c.powerLineNow, frozenNow);
+      // 0 W packets during the pause add nothing.
+      c.debugSimulatePower(0);
+      expect(c.powerSamples.length, frozenSamples);
+      expect(c.powerLineNow, frozenNow);
       c.debugSimulatePower(120);
+      expect(c.isAutoPaused, isFalse);
+      // Resume continues where the line froze: no jump, no gap.
+      expect(c.powerLineNow, frozenNow);
       expect(c.isRideTimerRunning, isTrue);
       expect(c.powerPulseActive, isTrue);
       elapsed += const Duration(seconds: 30);
       expect(c.rideTime, pausedAt + const Duration(seconds: 30));
+      expect(c.powerLineNow, frozenNow + const Duration(seconds: 30));
       c.dispose();
     });
 
@@ -168,6 +231,80 @@ void main() {
       expect(phase(), isNot(first));
       // Taller line area after shortening the buttons.
       expect(tester.getSize(find.byType(PowerLine)).height, 72);
+      c.dispose();
+    });
+    testWidgets('watt label is smoothed and updates at most 2x/s', (
+      tester,
+    ) async {
+      var elapsed = Duration.zero;
+      final c = TrainerController(elapsedProvider: () => elapsed)
+        ..connected = true;
+      for (var i = 0; i < 8; i++) {
+        c.debugSimulatePower(300);
+        elapsed += const Duration(seconds: 1);
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GearsView(controller: c)),
+        ),
+      );
+      PowerLinePainter painter() =>
+          tester
+                  .widget<CustomPaint>(
+                    find.descendant(
+                      of: find.byType(PowerLine),
+                      matching: find.byType(CustomPaint),
+                    ),
+                  )
+                  .painter!
+              as PowerLinePainter;
+      // Label shows the smoothed value, not the raw 300 W.
+      expect(painter().labelWatts, c.smoothedPowerWatts.round());
+      expect(painter().headWatts, c.smoothedPowerWatts);
+      final labelBefore = painter().labelWatts;
+      // Power drops, but within 500 ms the label must not change.
+      c.debugSimulatePower(0);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(painter().labelWatts, labelBefore);
+      // After 500 ms on the power-line clock it follows, smoothed.
+      elapsed += const Duration(milliseconds: 600);
+      c.debugSimulatePower(0);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(painter().labelWatts, c.smoothedPowerWatts.round());
+      expect(painter().labelWatts, lessThan(labelBefore));
+      c.dispose();
+    });
+
+    testWidgets('ERG and gear captions centred, one line, narrow width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final c = TrainerController()..connected = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ErgView(controller: c)),
+        ),
+      );
+      final ergCaption = find.text('watts · hold −/+ for bigger jumps');
+      expect(ergCaption, findsOneWidget);
+      expect(tester.widget<Text>(ergCaption).maxLines, 1);
+      expect(tester.getCenter(ergCaption).dx, closeTo(160, 1));
+      // Nothing of the caption hides behind the buttons: its box
+      // stays inside the middle column (buttons end/start ~88/232).
+      final ergRect = tester.getRect(ergCaption);
+      expect(ergRect.left, greaterThanOrEqualTo(88));
+      expect(ergRect.right, lessThanOrEqualTo(232));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GearsView(controller: c)),
+        ),
+      );
+      final gearCaption = find.textContaining('of 24');
+      expect(tester.widget<Text>(gearCaption).maxLines, 1);
+      expect(tester.getCenter(gearCaption).dx, closeTo(160, 1));
+      expect(tester.takeException(), isNull);
       c.dispose();
     });
   });
