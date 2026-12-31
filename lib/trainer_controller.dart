@@ -246,7 +246,7 @@ class TrainerController extends ChangeNotifier {
   void debugSimulatePower(double watts) {
     powerWatts = watts;
     _powerHistory.add(_elapsed(), watts);
-    if (connected && watts > 0) _startRideTimer();
+    _trackPowerForTimer(watts);
     notifyListeners();
   }
 
@@ -269,6 +269,12 @@ class TrainerController extends ChangeNotifier {
   Duration _rideTimeAccumulated = Duration.zero;
   Duration? _rideTimerStartedElapsed;
   Timer? _rideTick;
+
+  /// Auto-pause: when power stays at 0 for more than this while
+  /// connected, the ride timer pauses (short coasting still counts).
+  /// It resumes as soon as power > 0 again.
+  static const autoPauseAfter = Duration(seconds: 10);
+  Duration? _zeroPowerSinceElapsed;
 
   /// Monotonic clock for ride time and distance integration. Wall
   /// clock changes (NTP, timezone, manual) must not invent or erase
@@ -923,7 +929,7 @@ class TrainerController extends ChangeNotifier {
     }
     if (parsed.cadenceRpm != null) cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
-    if (connected && (powerWatts ?? 0) > 0) _startRideTimer();
+    _trackPowerForTimer(powerWatts ?? 0);
     _updateVirtualSpeed();
     notifyListeners();
   }
@@ -1098,6 +1104,29 @@ class TrainerController extends ChangeNotifier {
     unawaited(_applyCurrentMode());
   }
 
+  void _trackPowerForTimer(double watts) {
+    if (!connected) return;
+    if (watts > 0) {
+      _zeroPowerSinceElapsed = null;
+      _startRideTimer();
+    } else {
+      _zeroPowerSinceElapsed ??= _elapsed();
+      checkAutoPause();
+    }
+  }
+
+  /// Pauses the ride timer when power has been 0 for more than
+  /// [autoPauseAfter]. Called on data packets and the 1 s tick, so
+  /// it also fires when packets keep arriving with 0 W.
+  @visibleForTesting
+  void checkAutoPause() {
+    final since = _zeroPowerSinceElapsed;
+    if (since == null || _rideTimerStartedElapsed == null) return;
+    if (_elapsed() - since > autoPauseAfter) {
+      _pauseRideTimer();
+    }
+  }
+
   void _startRideTimer() {
     if (_rideTimerStartedElapsed != null) return;
     _rideTimerStartedElapsed = _elapsed();
@@ -1105,7 +1134,9 @@ class TrainerController extends ChangeNotifier {
     // (and no rebuilds) while the timer is paused or not started.
     _rideTick?.cancel();
     _rideTick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_disposed) notifyListeners();
+      if (_disposed) return;
+      checkAutoPause();
+      notifyListeners();
     });
   }
 
@@ -1127,6 +1158,7 @@ class TrainerController extends ChangeNotifier {
     // counted into the fresh distance on the next data packet.
     _lastSpeedElapsed = null;
     _rideTimeAccumulated = Duration.zero;
+    _zeroPowerSinceElapsed = null;
     if (_rideTimerStartedElapsed != null) {
       _rideTimerStartedElapsed = _elapsed();
     }

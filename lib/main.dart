@@ -11,7 +11,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 18;
+const int appBuildNumber = 19;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -705,7 +705,10 @@ class GearsView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: _BigButton(symbol: '−', onTap: () => c.shift(-1)),
+                  child: FractionallySizedBox(
+                    heightFactor: 0.8,
+                    child: _BigButton(symbol: '−', onTap: () => c.shift(-1)),
+                  ),
                 ),
                 Expanded(
                   flex: 2,
@@ -732,7 +735,10 @@ class GearsView extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: _BigButton(symbol: '+', onTap: () => c.shift(1)),
+                  child: FractionallySizedBox(
+                    heightFactor: 0.8,
+                    child: _BigButton(symbol: '+', onTap: () => c.shift(1)),
+                  ),
                 ),
               ],
             ),
@@ -762,10 +768,13 @@ class ErgView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: _BigButton(
-                    symbol: '−',
-                    repeat: true,
-                    onTap: () => c.setTargetWatts(c.targetWatts - 5),
+                  child: FractionallySizedBox(
+                    heightFactor: 0.8,
+                    child: _BigButton(
+                      symbol: '−',
+                      repeat: true,
+                      onTap: () => c.setTargetWatts(c.targetWatts - 5),
+                    ),
                   ),
                 ),
                 Expanded(
@@ -790,10 +799,13 @@ class ErgView extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: _BigButton(
-                    symbol: '+',
-                    repeat: true,
-                    onTap: () => c.setTargetWatts(c.targetWatts + 5),
+                  child: FractionallySizedBox(
+                    heightFactor: 0.8,
+                    child: _BigButton(
+                      symbol: '+',
+                      repeat: true,
+                      onTap: () => c.setTargetWatts(c.targetWatts + 5),
+                    ),
                   ),
                 ),
               ],
@@ -838,8 +850,24 @@ class _PowerLineState extends State<PowerLine>
         c.elapsedNow - samples.last.at < const Duration(seconds: 60);
   }
 
+  void _syncAnimation() {
+    if (_shouldAnimate) {
+      if (!_ping.isAnimating) _ping.repeat();
+    } else if (_ping.isAnimating) {
+      _ping.stop();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncAnimation);
+    _syncAnimation();
+  }
+
   @override
   void dispose() {
+    widget.controller.removeListener(_syncAnimation);
     _ping.dispose();
     super.dispose();
   }
@@ -847,21 +875,16 @@ class _PowerLineState extends State<PowerLine>
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    if (_shouldAnimate) {
-      if (!_ping.isAnimating) _ping.repeat();
-    } else if (_ping.isAnimating) {
-      _ping.stop();
-    }
     final compact = MediaQuery.sizeOf(context).height < 560;
     return Semantics(
       label: 'Power graph, ${c.smoothedPowerWatts.round()} watts',
       child: SizedBox(
-        height: compact ? 36 : 56,
+        height: compact ? 48 : 72,
         width: double.infinity,
         child: AnimatedBuilder(
           animation: _ping,
           builder: (context, _) => CustomPaint(
-            painter: _PowerLinePainter(
+            painter: PowerLinePainter(
               samples: c.powerSamples,
               now: c.elapsedNow,
               scaleMax: c.powerScaleMaxWatts,
@@ -875,8 +898,16 @@ class _PowerLineState extends State<PowerLine>
   }
 }
 
-class _PowerLinePainter extends CustomPainter {
-  _PowerLinePainter({
+/// Sonar-ping ring for a phase in [0, 1): expands from the dot and
+/// fades out. Two rings half a cycle apart keep the ping clearly
+/// visible while pedalling.
+({double radius, double alpha}) pingRing(double phase) {
+  final t = phase % 1.0;
+  return (radius: 6 + 16 * t, alpha: (1 - t) * 0.9);
+}
+
+class PowerLinePainter extends CustomPainter {
+  PowerLinePainter({
     required this.samples,
     required this.now,
     required this.scaleMax,
@@ -896,9 +927,11 @@ class _PowerLinePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     const left = 4.0;
-    final right = size.width - 24;
-    const top = 16.0;
-    final bottom = size.height - 6;
+    // Dot sits left of the watt label, so line and label never
+    // overlap; 64 px fits a three-digit label plus gap.
+    final right = size.width - 64;
+    const top = 22.0;
+    final bottom = size.height - 10;
 
     double xFor(Duration at) {
       final age = (now - at).inMicroseconds / _window.inMicroseconds;
@@ -954,14 +987,17 @@ class _PowerLinePainter extends CustomPainter {
 
     final head = Offset(right, yFor(headWatts));
     if (pulseActive) {
-      canvas.drawCircle(
-        head,
-        5 + 14 * pingPhase,
-        Paint()
-          ..color = _orange.withValues(alpha: (1 - pingPhase) * 0.55)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
-      );
+      for (final phase in [pingPhase, pingPhase + 0.5]) {
+        final ring = pingRing(phase);
+        canvas.drawCircle(
+          head,
+          ring.radius,
+          Paint()
+            ..color = _orange.withValues(alpha: ring.alpha)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3,
+        );
+      }
     }
     canvas.drawCircle(head, 5, Paint()..color = _orange);
 
@@ -977,17 +1013,18 @@ class _PowerLinePainter extends CustomPainter {
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    final labelX = (head.dx - label.width - 2).clamp(
-      left,
-      size.width - label.width,
+    // Label right of the dot, vertically centred on it, kept inside.
+    final labelX = head.dx + 12;
+    final labelY = (head.dy - label.height / 2).clamp(
+      0.0,
+      size.height - label.height,
     );
-    final labelY = (head.dy - label.height - 8).clamp(0.0, size.height);
     label.paint(canvas, Offset(labelX, labelY));
     label.dispose();
   }
 
   @override
-  bool shouldRepaint(covariant _PowerLinePainter old) => true;
+  bool shouldRepaint(covariant PowerLinePainter old) => true;
 }
 
 /// Bottom data panel: power / cadence / speed on top, distance / time
