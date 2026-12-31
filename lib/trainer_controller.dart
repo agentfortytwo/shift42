@@ -47,9 +47,128 @@ const int maxTrainerAliasLength = 24;
 String? normalizeTrainerAlias(String? alias) {
   final trimmed = alias?.trim() ?? '';
   if (trimmed.isEmpty) return null;
-  return trimmed.length <= maxTrainerAliasLength
-      ? trimmed
-      : trimmed.substring(0, maxTrainerAliasLength).trimRight();
+  // The limit counts grapheme clusters (what the user sees as one
+  // character), matching the text field's maxLength. Truncating by
+  // UTF-16 code units could cut an emoji in half.
+  return truncateToGraphemes(trimmed, maxTrainerAliasLength).trimRight();
+}
+
+/// Truncates [value] to at most [maxClusters] grapheme clusters,
+/// keeping emoji sequences (ZWJ, skin tones, flags, keycaps,
+/// variation selectors, combining marks) intact.
+String truncateToGraphemes(String value, int maxClusters) {
+  if (maxClusters <= 0) return '';
+  final runes = value.runes.toList();
+  var clusters = 0;
+  var regionalIndicators = 0;
+  var previousWasZwj = false;
+  for (var i = 0; i < runes.length; i++) {
+    final rune = runes[i];
+    final isRegional = rune >= 0x1F1E6 && rune <= 0x1F1FF;
+    final joinsPrevious =
+        previousWasZwj ||
+        rune == 0x200D || // zero-width joiner
+        (rune >= 0x0300 && rune <= 0x036F) || // combining marks
+        (rune >= 0x1AB0 && rune <= 0x1AFF) ||
+        (rune >= 0x20D0 && rune <= 0x20FF) || // incl. keycap U+20E3
+        (rune >= 0xFE00 && rune <= 0xFE0F) || // variation selectors
+        (rune >= 0x1F3FB && rune <= 0x1F3FF) || // skin tones
+        (isRegional && regionalIndicators.isOdd); // flag = RI pair
+    if (!joinsPrevious) {
+      clusters++;
+      if (clusters > maxClusters) {
+        return String.fromCharCodes(runes.sublist(0, i));
+      }
+    }
+    regionalIndicators = isRegional ? regionalIndicators + 1 : 0;
+    previousWasZwj = rune == 0x200D;
+  }
+  return value;
+}
+
+/// Serializes control-point commands and binds them to a session.
+///
+/// Every connection gets a session number via [beginSession];
+/// [invalidateSession] (disconnect, failed setup, trainer switch)
+/// discards all still-queued commands so a stale command can never
+/// reach the next trainer. A command already running cannot be
+/// unsent, but its session is stale afterwards, so callers can tell
+/// its result apart from the current session's.
+class SerialCommandQueue {
+  int _session = 0;
+  bool _running = false;
+  final List<_QueuedCommand> _pending = [];
+
+  int get session => _session;
+  bool isCurrent(int session) => session == _session;
+
+  /// Starts a new session, discarding queued commands of the old one.
+  int beginSession() {
+    _session++;
+    _discardPending();
+    return _session;
+  }
+
+  /// Ends the current session, discarding queued commands.
+  void invalidateSession() {
+    _session++;
+    _discardPending();
+  }
+
+  void _discardPending() {
+    for (final job in _pending) {
+      job.complete(null);
+    }
+    _pending.clear();
+  }
+
+  /// Queues [task] for the current session. If the session ends
+  /// before the task starts, it never runs and the future completes
+  /// with null.
+  Future<T?> enqueue<T>(Future<T?> Function(int session) task) {
+    final completer = Completer<T?>();
+    _pending.add(
+      _QueuedCommand(
+        _session,
+        (session) async {
+          try {
+            completer.complete(await task(session));
+          } catch (_) {
+            if (!completer.isCompleted) completer.complete(null);
+          }
+        },
+        () {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+      ),
+    );
+    unawaited(_pump());
+    return completer.future;
+  }
+
+  Future<void> _pump() async {
+    if (_running) return;
+    _running = true;
+    while (_pending.isNotEmpty) {
+      final job = _pending.removeAt(0);
+      if (!isCurrent(job.session)) {
+        job.complete(null);
+        continue;
+      }
+      await job.run(job.session);
+    }
+    _running = false;
+  }
+}
+
+class _QueuedCommand {
+  _QueuedCommand(this.session, this.run, this._discard);
+
+  final int session;
+  final Future<void> Function(int session) run;
+  final void Function() _discard;
+
+  void complete(Object? _) => _discard();
 }
 
 /// Display name for a trainer: the user's alias if set, otherwise the
@@ -122,15 +241,25 @@ class TrainerController extends ChangeNotifier {
   /// while coasting, pauses on disconnect and resumes on reconnect.
   /// Not persisted; reset together with the distance.
   Duration _rideTimeAccumulated = Duration.zero;
-  DateTime? _rideTimerStartedAt;
+  Duration? _rideTimerStartedElapsed;
   Timer? _rideTick;
 
-  bool get rideTimerRunning => _rideTimerStartedAt != null;
+  /// Monotonic clock for ride time and distance integration. Wall
+  /// clock changes (NTP, timezone, manual) must not invent or erase
+  /// kilometres or minutes. Injectable for tests.
+  final Stopwatch _stopwatch = Stopwatch()..start();
+  final Duration Function()? _elapsedProvider;
+
+  TrainerController({this._elapsedProvider});
+
+  Duration _elapsed() => _elapsedProvider?.call() ?? _stopwatch.elapsed;
 
   Duration get rideTime {
-    final startedAt = _rideTimerStartedAt;
+    final startedAt = _rideTimerStartedElapsed;
     if (startedAt == null) return _rideTimeAccumulated;
-    return _rideTimeAccumulated + DateTime.now().difference(startedAt);
+    final running = _elapsed() - startedAt;
+    return _rideTimeAccumulated +
+        (running.isNegative ? Duration.zero : running);
   }
 
   SharedPreferences? _prefs;
@@ -147,7 +276,20 @@ class TrainerController extends ChangeNotifier {
 
   /// Incremented for every connect attempt; stale attempts must not
   /// touch state after a newer attempt (or a cleanup) took over.
-  int _connectGeneration = 0;
+  int _connectAttempt = 0;
+
+  /// Commands are bound to the session that queued them; ending a
+  /// session discards everything still queued (see [SerialCommandQueue]).
+  final SerialCommandQueue _commandQueue = SerialCommandQueue();
+
+  /// A device teardown (disconnect after a failed setup) still in
+  /// flight. A new connect attempt waits for it, so the old
+  /// disconnect cannot kill the new connection to the same trainer.
+  Future<void>? _pendingTeardown;
+
+  /// True while a scan is being set up (permission/availability
+  /// checks), so a double tap cannot start two scans.
+  bool _scanStarting = false;
 
   /// True once the BLE link is up during setup, so a disconnect event
   /// before that (initial stream state) is not mistaken for a drop.
@@ -156,18 +298,31 @@ class TrainerController extends ChangeNotifier {
   /// Set when the link drops during setup; checked after each await so
   /// setup fails fast instead of leaking listeners.
   bool _setupAborted = false;
-  DateTime? _lastSpeedUpdate;
+  Duration? _lastSpeedElapsed;
   bool _userDisconnect = false;
 
-  /// True during a "Switch trainer" scan: candidates are only listed,
-  /// nothing auto-connects until the user taps one.
-  bool _manualSelectionScan = false;
+  /// True after "Switch trainer" until a trainer was actually chosen
+  /// and connected: candidates are only listed, nothing auto-connects
+  /// — not even via "Reconnect" after a scan timed out without a
+  /// selection. Cleared only by a successful connection.
+  bool _manualSelectionRequired = false;
+
+  bool get manualSelectionRequired => _manualSelectionRequired;
   bool _disposed = false;
 
-  /// Serializes control point writes; each command waits for its indication.
-  Future<void> _commandChain = Future.value();
+  /// The single command currently waiting for its indication. FTMS
+  /// responses carry no sequence number, only the opcode, so at most
+  /// one response may be outstanding and anything else is discarded.
   Completer<ControlPointResponse?>? _pendingResponse;
   int? _pendingOpcode;
+  int? _pendingSession;
+
+  /// After a response timeout, a late indication for that opcode may
+  /// still arrive and must not be mistaken for the next command's
+  /// answer. The next command with the same opcode waits out this
+  /// quarantine, discarding whatever arrives meanwhile.
+  int? _quarantinedOpcode;
+  Duration _quarantineUntilElapsed = Duration.zero;
 
   /// True when connected and the status is the plain connected message,
   /// so the UI can show just the trainer name in the status pill. Any
@@ -213,7 +368,22 @@ class TrainerController extends ChangeNotifier {
   // ------------------------------------------------------------------ scan
 
   Future<void> startScan({bool manualSelection = false}) async {
-    if (scanning || connecting || connected) return;
+    if (scanning || _scanStarting || connecting || connected) return;
+    _scanStarting = true;
+    try {
+      await _startScan(manualSelection: manualSelection);
+    } finally {
+      _scanStarting = false;
+    }
+  }
+
+  Future<void> _startScan({required bool manualSelection}) async {
+    // A pending manual selection (switch trainer) survives scan
+    // timeouts and Reconnect taps; only a successful connection
+    // clears it. A plain scan must never silently re-enable
+    // auto-connect to whichever trainer answers first.
+    if (manualSelection) _manualSelectionRequired = true;
+    final manual = manualSelection || _manualSelectionRequired;
     candidates = [];
     try {
       await UniversalBle.requestPermissions(withAndroidFineLocation: false);
@@ -240,9 +410,8 @@ class TrainerController extends ChangeNotifier {
       return;
     }
     scanning = true;
-    _manualSelectionScan = manualSelection;
     _setStatus(
-      manualSelection
+      manual
           ? 'Tap your trainer to connect.'
           : 'Searching for trainer… pedal to wake it up.',
     );
@@ -294,7 +463,7 @@ class TrainerController extends ChangeNotifier {
     candidates.sort((a, b) => (b.rssi ?? -999).compareTo(a.rssi ?? -999));
     notifyListeners();
 
-    if (_manualSelectionScan) {
+    if (_manualSelectionRequired) {
       // Switch-trainer scan: list only, the user taps their trainer.
       if (status != 'Tap your trainer to connect.') {
         _setStatus('Tap your trainer to connect.');
@@ -351,9 +520,15 @@ class TrainerController extends ChangeNotifier {
 
   Future<void> connectTo(BleDevice device) async {
     if (connecting || connected) return;
-    _manualSelectionScan = false;
-    final generation = ++_connectGeneration;
+    // Claim the attempt synchronously, before any await, so a second
+    // tap cannot start a competing attempt.
     connecting = true;
+    final attempt = ++_connectAttempt;
+    // New session: queued commands of any previous connection are
+    // discarded and can never reach this trainer.
+    final session = _commandQueue.beginSession();
+    _ergDebounce?.cancel();
+    _ergDebounce = null;
     _userDisconnect = false;
     _linkEstablished = false;
     _setupAborted = false;
@@ -362,9 +537,19 @@ class TrainerController extends ChangeNotifier {
     deviceName = device.name ?? device.rawName ?? 'Trainer';
     _setStatus('Connecting to $deviceName…');
     await _stopScan();
+    // Wait out a still-running teardown of the previous connection:
+    // its disconnect must finish before this attempt connects, or it
+    // could tear down the new link to the same trainer.
+    final teardown = _pendingTeardown;
+    if (teardown != null) {
+      await teardown;
+      if (attempt != _connectAttempt) return;
+    }
 
     void throwIfAborted() {
-      if (generation != _connectGeneration || _setupAborted) {
+      if (attempt != _connectAttempt ||
+          !_commandQueue.isCurrent(session) ||
+          _setupAborted) {
         throw StateError('Connection lost during setup');
       }
     }
@@ -374,7 +559,7 @@ class TrainerController extends ChangeNotifier {
       // link came up) aborts setup instead of leaking listeners. Events
       // before the link is established are the stream's initial state.
       _connectionSub = device.connectionStream.listen((isConnected) {
-        if (isConnected || generation != _connectGeneration) return;
+        if (isConnected || attempt != _connectAttempt) return;
         if (connected) {
           _onDisconnected();
         } else if (_linkEstablished) {
@@ -417,6 +602,8 @@ class TrainerController extends ChangeNotifier {
       connected = true;
       connecting = false;
       resistanceOff = false;
+      // A trainer was chosen and connected: manual selection ends.
+      _manualSelectionRequired = false;
       await _prefs?.setString('lastDeviceId', device.deviceId);
       await _prefs?.setString('lastDeviceName', deviceName!);
       try {
@@ -434,12 +621,21 @@ class TrainerController extends ChangeNotifier {
       );
       await _applyCurrentMode();
     } catch (e) {
-      if (generation != _connectGeneration) return;
+      if (attempt != _connectAttempt) return;
       _cleanupConnection();
-      // Best effort: do not leave a half-open link behind.
-      try {
-        await device.disconnect().timeout(const Duration(seconds: 5));
-      } catch (_) {}
+      // Best effort: do not leave a half-open link behind. Registered
+      // as pending teardown so a new attempt waits for it instead of
+      // being killed by this disconnect.
+      final teardown = () async {
+        try {
+          await device.disconnect().timeout(const Duration(seconds: 5));
+        } catch (_) {}
+      }();
+      _pendingTeardown = teardown;
+      await teardown;
+      if (identical(_pendingTeardown, teardown)) _pendingTeardown = null;
+      // A newer attempt took over meanwhile; its status wins.
+      if (attempt != _connectAttempt) return;
       _setStatus(
         'Connection failed. Pedal to wake the trainer, '
         'close Zwift/Wahoo apps, then tap Reconnect.',
@@ -452,6 +648,11 @@ class TrainerController extends ChangeNotifier {
   /// per-connection listeners, releases the wakelock and clears live
   /// data, so no stale "connected" state can survive.
   void _cleanupConnection() {
+    // End the session first: queued commands are discarded and a
+    // still-running command's result is recognisably stale.
+    _commandQueue.invalidateSession();
+    _ergDebounce?.cancel();
+    _ergDebounce = null;
     connected = false;
     connecting = false;
     _linkEstablished = false;
@@ -464,13 +665,15 @@ class TrainerController extends ChangeNotifier {
     cadenceRpm = null;
     speedKmh = null;
     virtualSpeedKmh = null;
-    _lastSpeedUpdate = null;
+    _lastSpeedElapsed = null;
     _pauseRideTimer();
     if (_pendingResponse != null && !_pendingResponse!.isCompleted) {
       _pendingResponse!.complete(null);
     }
     _pendingResponse = null;
     _pendingOpcode = null;
+    _pendingSession = null;
+    _quarantinedOpcode = null;
     unawaited(_dataSub?.cancel());
     unawaited(_responseSub?.cancel());
     unawaited(_connectionSub?.cancel());
@@ -495,28 +698,42 @@ class TrainerController extends ChangeNotifier {
 
   Future<void> disconnect() async {
     if (!connected || _device == null) return;
+    final session = _commandQueue.session;
+    final device = _device!;
     _userDisconnect = true;
-    // Best effort: leave the trainer at a neutral grade.
+    _ergDebounce?.cancel();
+    _ergDebounce = null;
+    // Best effort: leave the trainer at a neutral grade. Commands
+    // queued behind this one belong to the ending session and are
+    // discarded by the cleanup, never sent afterwards.
     try {
       await _sendCommand(
         setSimulationCommand(gradePercent: 0),
         'Neutral grade before disconnect',
       ).timeout(const Duration(seconds: 3));
     } catch (_) {}
-    try {
-      await _device!.disconnect().timeout(const Duration(seconds: 5));
-    } catch (_) {
-      // State is cleared below either way.
-    }
+    final teardown = () async {
+      try {
+        await device.disconnect().timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // State is cleared below either way.
+      }
+    }();
+    _pendingTeardown = teardown;
+    await teardown;
+    if (identical(_pendingTeardown, teardown)) _pendingTeardown = null;
     // The connection stream normally reports this; if it does not,
     // clear the state here instead of staying "connected" forever.
-    if (connected) _onDisconnected();
+    // Only for this session: a newer connection must not be cleared.
+    if (connected && _commandQueue.isCurrent(session)) _onDisconnected();
   }
 
   Future<void> reconnect() async {
     if (connected || connecting) return;
     candidates = [];
-    await startScan();
+    // After "Switch trainer" without a selection, Reconnect searches
+    // again but still connects nothing automatically.
+    await startScan(manualSelection: _manualSelectionRequired);
   }
 
   /// For households with two trainers: disconnects, forgets the saved
@@ -525,6 +742,11 @@ class TrainerController extends ChangeNotifier {
   /// becomes the new saved one (see [connectTo]).
   Future<void> switchTrainer() async {
     if (connecting) return;
+    // Manual from now on, until a trainer is chosen and connected —
+    // even if this scan times out and the user taps Reconnect.
+    _manualSelectionRequired = true;
+    _ergDebounce?.cancel();
+    _ergDebounce = null;
     if (connected) {
       await disconnect();
     } else if (scanning) {
@@ -618,7 +840,7 @@ class TrainerController extends ChangeNotifier {
   void _updateVirtualSpeed() {
     if (!connected) {
       virtualSpeedKmh = null;
-      _lastSpeedUpdate = null;
+      _lastSpeedElapsed = null;
       return;
     }
     final target = vspeed.virtualSpeedKmh(
@@ -626,14 +848,14 @@ class TrainerController extends ChangeNotifier {
       gradePercent: 0,
       riderWeightKg: riderWeightKg,
     );
-    final now = DateTime.now();
-    final last = _lastSpeedUpdate;
-    _lastSpeedUpdate = now;
+    final now = _elapsed();
+    final last = _lastSpeedElapsed;
+    _lastSpeedElapsed = now;
     if (virtualSpeedKmh == null || last == null) {
       virtualSpeedKmh = target;
       return;
     }
-    final dtSeconds = now.difference(last).inMilliseconds / 1000;
+    final dtSeconds = math.max(0, (now - last).inMicroseconds) / 1000000;
     final alpha = 1 - math.exp(-dtSeconds / 2.5);
     final previous = virtualSpeedKmh!;
     virtualSpeedKmh = previous + (target - previous) * alpha;
@@ -653,10 +875,15 @@ class TrainerController extends ChangeNotifier {
 
   void _onIndication(Uint8List data) {
     final response = parseControlPointResponse(data);
+    // Accept only the answer to the one outstanding command of the
+    // current session. Late, duplicate or foreign-session indications
+    // are discarded, never handed to a later command.
     if (response != null &&
         _pendingResponse != null &&
         !_pendingResponse!.isCompleted &&
-        response.requestOpcode == _pendingOpcode) {
+        response.requestOpcode == _pendingOpcode &&
+        _pendingSession != null &&
+        _commandQueue.isCurrent(_pendingSession!)) {
       _pendingResponse!.complete(response);
     }
   }
@@ -671,12 +898,13 @@ class TrainerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Queues a control point write and waits for its indication.
-  /// Returns the response, or null on timeout / write failure.
+  /// Queues a control point write in the current session and waits
+  /// for its indication. Returns the response, or null on timeout,
+  /// write failure, or when the session ended before it ran.
   Future<ControlPointResponse?> _sendCommand(Uint8List command, String label) {
-    final result = _commandChain.then((_) => _sendCommandNow(command, label));
-    _commandChain = result.then((_) {}, onError: (_) {});
-    return result;
+    return _commandQueue.enqueue(
+      (session) => _sendCommandNow(command, label, session: session),
+    );
   }
 
   /// Runs inside the command queue; retries call this directly so they do
@@ -684,15 +912,31 @@ class TrainerController extends ChangeNotifier {
   Future<ControlPointResponse?> _sendCommandNow(
     Uint8List command,
     String label, {
+    required int session,
     bool isRetry = false,
   }) async {
     final controlPoint = _controlPoint;
-    if (!connected || controlPoint == null) {
+    if (!connected ||
+        controlPoint == null ||
+        !_commandQueue.isCurrent(session)) {
       return null;
+    }
+    // A previous command with this opcode timed out: its late
+    // indication may still be in flight. Wait out the quarantine
+    // (discarding whatever arrives) so it cannot be mistaken for
+    // this command's answer — FTMS responses have no sequence number.
+    if (_quarantinedOpcode == command[0]) {
+      final wait = _quarantineUntilElapsed - _elapsed();
+      if (!wait.isNegative && wait > Duration.zero) {
+        await Future<void>.delayed(wait);
+      }
+      _quarantinedOpcode = null;
+      if (!connected || !_commandQueue.isCurrent(session)) return null;
     }
     final completer = Completer<ControlPointResponse?>();
     _pendingResponse = completer;
     _pendingOpcode = command[0];
+    _pendingSession = session;
     try {
       // A hanging write must not block the command queue forever.
       await controlPoint.write(command).timeout(const Duration(seconds: 3));
@@ -708,20 +952,31 @@ class TrainerController extends ChangeNotifier {
     if (identical(_pendingResponse, completer)) {
       _pendingResponse = null;
       _pendingOpcode = null;
+      _pendingSession = null;
     }
-    if (response != null && response.isControlNotPermitted && !isRetry) {
+    if (!_commandQueue.isCurrent(session)) return null;
+    if (response == null) {
+      // Timed out or write failed: a late indication is possible.
+      _quarantinedOpcode = command[0];
+      _quarantineUntilElapsed = _elapsed() + const Duration(milliseconds: 1000);
+      return null;
+    }
+    if (response.isControlNotPermitted && !isRetry) {
       // Another app may have held control; take it back once and retry.
       final request = await _sendCommandNow(
         requestControlCommand(),
         'Request control (retry)',
+        session: session,
         isRetry: true,
       );
       if (request?.isSuccess ?? false) {
-        return _sendCommandNow(command, label, isRetry: true);
+        return _sendCommandNow(command, label, session: session, isRetry: true);
       }
-      _setStatus(
-        'Trainer refused control. Close Zwift/Wahoo apps and reconnect.',
-      );
+      if (_commandQueue.isCurrent(session)) {
+        _setStatus(
+          'Trainer refused control. Close Zwift/Wahoo apps and reconnect.',
+        );
+      }
     }
     return response;
   }
@@ -793,7 +1048,10 @@ class TrainerController extends ChangeNotifier {
     _updateVirtualSpeed();
     notifyListeners();
     _ergDebounce?.cancel();
+    final session = _commandQueue.session;
     _ergDebounce = Timer(const Duration(milliseconds: 300), () {
+      // Never apply a debounced ERG change to a later session/trainer.
+      if (!_commandQueue.isCurrent(session)) return;
       unawaited(_applyCurrentMode());
     });
   }
@@ -811,8 +1069,8 @@ class TrainerController extends ChangeNotifier {
   }
 
   void _startRideTimer() {
-    if (_rideTimerStartedAt != null) return;
-    _rideTimerStartedAt = DateTime.now();
+    if (_rideTimerStartedElapsed != null) return;
+    _rideTimerStartedElapsed = _elapsed();
     // One rebuild per second so the displayed time counts up; no tick
     // (and no rebuilds) while the timer is paused or not started.
     _rideTick?.cancel();
@@ -822,10 +1080,11 @@ class TrainerController extends ChangeNotifier {
   }
 
   void _pauseRideTimer() {
-    final startedAt = _rideTimerStartedAt;
+    final startedAt = _rideTimerStartedElapsed;
     if (startedAt == null) return;
-    _rideTimeAccumulated += DateTime.now().difference(startedAt);
-    _rideTimerStartedAt = null;
+    final running = _elapsed() - startedAt;
+    if (!running.isNegative) _rideTimeAccumulated += running;
+    _rideTimerStartedElapsed = null;
     _rideTick?.cancel();
     _rideTick = null;
   }
@@ -836,10 +1095,10 @@ class TrainerController extends ChangeNotifier {
     distanceKm = 0;
     // Drop the time base so the interval before the reset is not
     // counted into the fresh distance on the next data packet.
-    _lastSpeedUpdate = null;
+    _lastSpeedElapsed = null;
     _rideTimeAccumulated = Duration.zero;
-    if (_rideTimerStartedAt != null) {
-      _rideTimerStartedAt = DateTime.now();
+    if (_rideTimerStartedElapsed != null) {
+      _rideTimerStartedElapsed = _elapsed();
     }
     notifyListeners();
   }
@@ -877,6 +1136,7 @@ class TrainerController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _commandQueue.invalidateSession();
     _candidateTimer?.cancel();
     _scanTimer?.cancel();
     _ergDebounce?.cancel();

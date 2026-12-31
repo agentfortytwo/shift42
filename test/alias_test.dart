@@ -19,6 +19,22 @@ void main() {
       final alias = normalizeTrainerAlias('x' * 40);
       expect(alias, hasLength(maxTrainerAliasLength));
     });
+
+    test('emoji are never cut in half by the length cap', () {
+      // ZWJ sequence, flag, skin tone and keycap each count as one
+      // visible character and must survive truncation whole.
+      for (final emoji in ['🚴‍♂️', '🇩🇪', '👍🏽', '1️⃣', '🏋️']) {
+        final alias = normalizeTrainerAlias(emoji * 40)!;
+        expect(alias, emoji * maxTrainerAliasLength, reason: emoji);
+        // No lone surrogates.
+        expect(
+          alias.runes.every((r) => r < 0xD800 || r > 0xDFFF),
+          isTrue,
+          reason: emoji,
+        );
+      }
+      expect(normalizeTrainerAlias('Garage 🚴‍♂️'), 'Garage 🚴‍♂️');
+    });
   });
 
   group('trainerDisplayName', () {
@@ -136,12 +152,14 @@ void main() {
       await tester.pumpWidget(wrap(c));
 
       await tester.enterText(find.byType(TextField), 'Pain cave');
-      // Debounced save.
-      await tester.pump(const Duration(milliseconds: 500));
+      // Saved immediately, no debounce wait: leaving Settings right
+      // after typing must not lose the name.
       expect(c.currentTrainerAlias, 'Pain cave');
+      await tester.pump();
 
       await tester.enterText(find.byType(TextField), '');
-      await tester.pump(const Duration(milliseconds: 500));
+      expect(c.currentTrainerAlias, isNull);
+      await tester.pump();
       expect(c.currentTrainerAlias, isNull);
       expect(
         find.descendant(
@@ -150,6 +168,19 @@ void main() {
         ),
         findsOneWidget,
       );
+    });
+
+    testWidgets('name survives leaving Settings immediately', (tester) async {
+      final c = TrainerController()
+        ..connected = true
+        ..deviceId = 'trainer-a'
+        ..deviceName = 'KICKR CORE 86F0'
+        ..status = 'Connected to KICKR CORE 86F0';
+      await tester.pumpWidget(wrap(c));
+      await tester.enterText(find.byType(TextField), 'Cellar');
+      // Leave the screen at once, without waiting for any timer.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      expect(c.currentTrainerAlias, 'Cellar');
     });
 
     testWidgets('disabled without a connected or saved trainer', (

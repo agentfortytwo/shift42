@@ -10,7 +10,7 @@ import 'trainer_controller.dart';
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 15;
+const int appBuildNumber = 16;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -950,7 +950,6 @@ class _TrainerNameFieldState extends State<TrainerNameField> {
     text: widget.controller.currentTrainerAlias ?? '',
   );
   String? _trainerId;
-  Timer? _saveDebounce;
 
   @override
   void initState() {
@@ -967,29 +966,18 @@ class _TrainerNameFieldState extends State<TrainerNameField> {
     final id = widget.controller.currentTrainerId;
     if (id != _trainerId) {
       _trainerId = id;
-      _saveDebounce?.cancel();
       _text.text = widget.controller.currentTrainerAlias ?? '';
     }
   }
 
   @override
   void dispose() {
-    _saveDebounce?.cancel();
     _text.dispose();
     super.dispose();
   }
 
   void _save(String value) {
-    _saveDebounce?.cancel();
     widget.controller.setCurrentTrainerAlias(value);
-  }
-
-  void _saveDebounced(String value) {
-    _saveDebounce?.cancel();
-    _saveDebounce = Timer(
-      const Duration(milliseconds: 400),
-      () => widget.controller.setCurrentTrainerAlias(value),
-    );
   }
 
   @override
@@ -1014,7 +1002,7 @@ class _TrainerNameFieldState extends State<TrainerNameField> {
             counterText: '',
             border: const OutlineInputBorder(),
           ),
-          onChanged: _saveDebounced,
+          onChanged: _save,
           onSubmitted: _save,
         ),
         const SizedBox(height: 8),
