@@ -23,7 +23,9 @@ Machine Service (FTMS) should work.
   so it is not shown.
 - Session distance and ride time, integrated from the virtual speed;
   long-press the data panel (or use Settings) to reset them.
-- "Off" mode for a near-free spin; shifting re-engages.
+- Mode switch (Gears/ERG) and a "Resistance off" button for a near-free
+  spin live at the top of Settings; shifting re-engages. Under the gear
+  number, an orange power line shows the last minute of smoothed watts.
 - Remembers your trainer, mode, gear, target watts and difficulty.
   With two trainers, "Switch trainer" lets you pick the other one, and
   each trainer can get its own name in Settings (e.g. "Basement")

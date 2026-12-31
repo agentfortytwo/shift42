@@ -100,7 +100,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     StatusBar(controller: c),
                     const SizedBox(height: 8),
-                    ModeSwitch(controller: c),
                     Expanded(
                       child: c.mode == RideMode.gears
                           ? GearsView(controller: c)
@@ -309,13 +308,12 @@ class StatusBar extends StatelessWidget {
   }
 }
 
-enum _ModeSegment { gears, erg, off }
+enum _ModeSegment { gears, erg }
 
-/// Three-way mode switch: Gears | ERG | Off. "Off" is resistance off
-/// as its own segment (selected while [TrainerController.resistanceOff]
-/// is active); tapping Gears/ERG re-engages the resistance, as does
-/// shifting. Off is not persisted as a ride mode — the underlying
-/// gears/ERG mode stays, so the center view keeps showing it.
+/// Mode switch Gears | ERG, at the top of Settings (the home screen
+/// stays clean for riding). Resistance off is its own button below
+/// it in Settings; tapping Gears/ERG re-engages the resistance, as
+/// does shifting.
 class ModeSwitch extends StatelessWidget {
   const ModeSwitch({super.key, required this.controller});
 
@@ -324,56 +322,45 @@ class ModeSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
+    // While resistance is off neither segment is selected, so
+    // tapping Gears/ERG always re-engages (a tap on the already
+    // selected segment would not fire onSelectionChanged).
     final selected = c.resistanceOff
-        ? _ModeSegment.off
-        : c.mode == RideMode.gears
-        ? _ModeSegment.gears
-        : _ModeSegment.erg;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: SizedBox(
-        width: double.infinity,
-        child: SegmentedButton<_ModeSegment>(
-          segments: [
-            const ButtonSegment(
-              value: _ModeSegment.gears,
-              label: Text('Gears', style: TextStyle(fontSize: 17)),
-              icon: Icon(Icons.swap_vert),
-            ),
-            const ButtonSegment(
-              value: _ModeSegment.erg,
-              label: Text('ERG', style: TextStyle(fontSize: 17)),
-              icon: Icon(Icons.bolt),
-            ),
-            ButtonSegment(
-              value: _ModeSegment.off,
-              label: const Text('Off', style: TextStyle(fontSize: 17)),
-              icon: const Icon(Icons.power_settings_new),
-              // Resistance off only makes sense with a live connection;
-              // connecting resets it anyway.
-              enabled: c.connected,
-            ),
-          ],
-          selected: {selected},
-          showSelectedIcon: false,
-          style: SegmentedButton.styleFrom(
-            backgroundColor: const Color(0xFF161C26),
-            foregroundColor: Colors.white70,
-            selectedBackgroundColor: const Color(0xFFFF7A1A),
-            selectedForegroundColor: const Color(0xFF14100C),
-            side: const BorderSide(color: Color(0xFF232B38)),
+        ? <_ModeSegment>{}
+        : {c.mode == RideMode.gears ? _ModeSegment.gears : _ModeSegment.erg};
+    return SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<_ModeSegment>(
+        segments: [
+          const ButtonSegment(
+            value: _ModeSegment.gears,
+            label: Text('Gears', style: TextStyle(fontSize: 17)),
+            icon: Icon(Icons.swap_vert),
           ),
-          onSelectionChanged: (selection) {
-            switch (selection.first) {
-              case _ModeSegment.gears:
-                c.setMode(RideMode.gears);
-              case _ModeSegment.erg:
-                c.setMode(RideMode.erg);
-              case _ModeSegment.off:
-                c.turnResistanceOff();
-            }
-          },
+          const ButtonSegment(
+            value: _ModeSegment.erg,
+            label: Text('ERG', style: TextStyle(fontSize: 17)),
+            icon: Icon(Icons.bolt),
+          ),
+        ],
+        selected: selected,
+        emptySelectionAllowed: true,
+        showSelectedIcon: false,
+        style: SegmentedButton.styleFrom(
+          backgroundColor: const Color(0xFF161C26),
+          foregroundColor: Colors.white70,
+          selectedBackgroundColor: const Color(0xFFFF7A1A),
+          selectedForegroundColor: const Color(0xFF14100C),
+          side: const BorderSide(color: Color(0xFF232B38)),
         ),
+        onSelectionChanged: (selection) {
+          switch (selection.first) {
+            case _ModeSegment.gears:
+              c.setMode(RideMode.gears);
+            case _ModeSegment.erg:
+              c.setMode(RideMode.erg);
+          }
+        },
       ),
     );
   }
@@ -709,11 +696,11 @@ class GearsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        children: [
-          Expanded(
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -750,9 +737,10 @@ class GearsView extends StatelessWidget {
               ],
             ),
           ),
-          PowerLine(controller: c),
-        ],
-      ),
+        ),
+        // Full screen width under the whole −/number/+ row.
+        PowerLine(controller: c),
+      ],
     );
   }
 }
@@ -765,11 +753,11 @@ class ErgView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        children: [
-          Expanded(
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -811,9 +799,10 @@ class ErgView extends StatelessWidget {
               ],
             ),
           ),
-          PowerLine(controller: c),
-        ],
-      ),
+        ),
+        // Full screen width under the whole −/number/+ row.
+        PowerLine(controller: c),
+      ],
     );
   }
 }
@@ -1254,6 +1243,30 @@ class SettingsScreen extends StatelessWidget {
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              const Text(
+                'Mode',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              ModeSwitch(controller: c),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: c.connected && !c.resistanceOff
+                    ? c.turnResistanceOff
+                    : null,
+                icon: const Icon(Icons.power_settings_new),
+                label: Text(
+                  c.resistanceOff
+                      ? 'Resistance off (active)'
+                      : 'Resistance off',
+                ),
+              ),
+              const Text(
+                'Turns the trainer resistance off. Shifting or tapping '
+                'Gears/ERG above turns it back on.',
+                style: TextStyle(color: Colors.white60),
+              ),
+              const Divider(height: 32),
               const Text(
                 'Gear difficulty',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),

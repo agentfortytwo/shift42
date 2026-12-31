@@ -8,47 +8,59 @@ Widget wrap(Widget child) => MaterialApp(
 );
 
 void main() {
-  group('ModeSwitch', () {
-    testWidgets('shows Gears, ERG and Off segments', (tester) async {
+  group('ModeSwitch (in Settings)', () {
+    testWidgets('shows Gears and ERG, no Off segment', (tester) async {
       final c = TrainerController();
       await tester.pumpWidget(wrap(ModeSwitch(controller: c)));
       expect(find.text('Gears'), findsOneWidget);
       expect(find.text('ERG'), findsOneWidget);
-      expect(find.text('Off'), findsOneWidget);
+      expect(find.text('Off'), findsNothing);
     });
 
-    testWidgets('Off segment is disabled while disconnected', (tester) async {
+    testWidgets('Settings has mode switch on top and Resistance off button, '
+        'disabled while disconnected', (tester) async {
       final c = TrainerController();
-      await tester.pumpWidget(wrap(ModeSwitch(controller: c)));
-      await tester.tap(find.text('Off'));
+      await tester.pumpWidget(MaterialApp(home: SettingsScreen(controller: c)));
+      expect(find.byType(ModeSwitch), findsOneWidget);
+      expect(find.text('Resistance off'), findsOneWidget);
+      await tester.tap(find.text('Resistance off'));
       await tester.pump();
       expect(c.resistanceOff, isFalse);
     });
 
-    testWidgets('tapping Off turns resistance off, Gears re-engages', (
+    testWidgets('Resistance off button works connected, Gears re-engages', (
       tester,
     ) async {
       final c = TrainerController()
         ..connected = true
         ..deviceName = 'KICKR CORE 86F0'
         ..status = 'Connected to KICKR CORE 86F0';
-      await tester.pumpWidget(
-        wrap(
-          ListenableBuilder(
-            listenable: c,
-            builder: (context, _) => ModeSwitch(controller: c),
-          ),
-        ),
-      );
-      await tester.tap(find.text('Off'));
+      await tester.pumpWidget(MaterialApp(home: SettingsScreen(controller: c)));
+      await tester.tap(find.text('Resistance off'));
       await tester.pump();
       expect(c.resistanceOff, isTrue);
+      expect(find.text('Resistance off (active)'), findsOneWidget);
 
       // Same underlying mode (gears): tapping Gears must re-engage.
       await tester.tap(find.text('Gears'));
       await tester.pump();
       expect(c.resistanceOff, isFalse);
       expect(c.mode, RideMode.gears);
+    });
+
+    testWidgets('power line spans the full width under the gear row', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final c = TrainerController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GearsView(controller: c)),
+        ),
+      );
+      expect(tester.getSize(find.byType(PowerLine)).width, 360);
     });
   });
 
