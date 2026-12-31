@@ -4,13 +4,14 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'power_line.dart';
 import 'trainer_controller.dart';
 
 /// Keep in sync with `version:` in pubspec.yaml (guarded by a test).
 /// Bump [appBuildNumber] on every push so the running build is
 /// identifiable in Settings and About.
 const String appVersion = '1.3.0';
-const int appBuildNumber = 17;
+const int appBuildNumber = 18;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -71,9 +72,16 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Scaffold(
               appBar: AppBar(
-                title: const Text(
-                  'Shift42',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                title: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Shift42Mark(size: 32),
+                    SizedBox(width: 10),
+                    Text(
+                      'Shift42',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ],
                 ),
                 actions: [
                   IconButton(
@@ -702,37 +710,47 @@ class GearsView extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Column(
         children: [
           Expanded(
-            child: _BigButton(symbol: '−', onTap: () => c.shift(-1)),
-          ),
-          Expanded(
-            flex: 2,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'GEAR',
-                  style: TextStyle(
-                    fontSize: 18,
-                    letterSpacing: 4,
-                    color: Colors.white60,
+                Expanded(
+                  child: _BigButton(symbol: '−', onTap: () => c.shift(-1)),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text(
+                        'GEAR',
+                        style: TextStyle(
+                          fontSize: 18,
+                          letterSpacing: 4,
+                          color: Colors.white60,
+                        ),
+                      ),
+                      _BigRollingNumber(value: c.gear),
+                      Text(
+                        'of 24 · grade ${c.currentGrade.toStringAsFixed(1)} %',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          color: Colors.white60,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                _BigRollingNumber(value: c.gear),
-                Text(
-                  'of 24 · grade ${c.currentGrade.toStringAsFixed(1)} %',
-                  style: const TextStyle(fontSize: 16, color: Colors.white60),
+                Expanded(
+                  child: _BigButton(symbol: '+', onTap: () => c.shift(1)),
                 ),
               ],
             ),
           ),
-          Expanded(
-            child: _BigButton(symbol: '+', onTap: () => c.shift(1)),
-          ),
+          PowerLine(controller: c),
         ],
       ),
     );
@@ -748,49 +766,239 @@ class ErgView extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Column(
         children: [
           Expanded(
-            child: _BigButton(
-              symbol: '−',
-              repeat: true,
-              onTap: () => c.setTargetWatts(c.targetWatts - 5),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'TARGET',
-                  style: TextStyle(
-                    fontSize: 18,
-                    letterSpacing: 4,
-                    color: Colors.white60,
+                Expanded(
+                  child: _BigButton(
+                    symbol: '−',
+                    repeat: true,
+                    onTap: () => c.setTargetWatts(c.targetWatts - 5),
                   ),
                 ),
-                _BigRollingNumber(value: c.targetWatts),
-                const Text(
-                  'watts · hold − / + for bigger jumps',
-                  style: TextStyle(fontSize: 16, color: Colors.white60),
+                Expanded(
+                  flex: 2,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text(
+                        'TARGET',
+                        style: TextStyle(
+                          fontSize: 18,
+                          letterSpacing: 4,
+                          color: Colors.white60,
+                        ),
+                      ),
+                      _BigRollingNumber(value: c.targetWatts),
+                      const Text(
+                        'watts · hold − / + for bigger jumps',
+                        style: TextStyle(fontSize: 16, color: Colors.white60),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: _BigButton(
+                    symbol: '+',
+                    repeat: true,
+                    onTap: () => c.setTargetWatts(c.targetWatts + 5),
+                  ),
                 ),
               ],
             ),
           ),
-          Expanded(
-            child: _BigButton(
-              symbol: '+',
-              repeat: true,
-              onTap: () => c.setTargetWatts(c.targetWatts + 5),
-            ),
-          ),
+          PowerLine(controller: c),
         ],
       ),
     );
   }
+}
+
+/// The "power streamer": one orange line under the big number showing
+/// the last minute of smoothed (2 s mean) watts, wandering left as
+/// time passes, with a dot and the current watts at its head. No
+/// axis, no scale — more pedalling, line rises; less, it sinks.
+/// While pedalling with the ride timer running the dot sends a
+/// sonar ping (expanding, fading ring) about once a second.
+class PowerLine extends StatefulWidget {
+  const PowerLine({super.key, required this.controller});
+
+  final TrainerController controller;
+
+  @override
+  State<PowerLine> createState() => _PowerLineState();
+}
+
+class _PowerLineState extends State<PowerLine>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ping = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 1),
+  );
+
+  bool get _shouldAnimate {
+    final c = widget.controller;
+    if (c.connected) return true;
+    // After disconnect let the line run out to the left, then rest.
+    final samples = c.powerSamples;
+    return samples.isNotEmpty &&
+        c.elapsedNow - samples.last.at < const Duration(seconds: 60);
+  }
+
+  @override
+  void dispose() {
+    _ping.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    if (_shouldAnimate) {
+      if (!_ping.isAnimating) _ping.repeat();
+    } else if (_ping.isAnimating) {
+      _ping.stop();
+    }
+    final compact = MediaQuery.sizeOf(context).height < 560;
+    return Semantics(
+      label: 'Power graph, ${c.smoothedPowerWatts.round()} watts',
+      child: SizedBox(
+        height: compact ? 36 : 56,
+        width: double.infinity,
+        child: AnimatedBuilder(
+          animation: _ping,
+          builder: (context, _) => CustomPaint(
+            painter: _PowerLinePainter(
+              samples: c.powerSamples,
+              now: c.elapsedNow,
+              scaleMax: c.powerScaleMaxWatts,
+              pulseActive: c.powerPulseActive,
+              pingPhase: _ping.value,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PowerLinePainter extends CustomPainter {
+  _PowerLinePainter({
+    required this.samples,
+    required this.now,
+    required this.scaleMax,
+    required this.pulseActive,
+    required this.pingPhase,
+  });
+
+  final List<PowerSample> samples;
+  final Duration now;
+  final double scaleMax;
+  final bool pulseActive;
+  final double pingPhase;
+
+  static const _orange = Color(0xFFFF7A1A);
+  static const _window = Duration(seconds: 60);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const left = 4.0;
+    final right = size.width - 24;
+    const top = 16.0;
+    final bottom = size.height - 6;
+
+    double xFor(Duration at) {
+      final age = (now - at).inMicroseconds / _window.inMicroseconds;
+      return right - age.clamp(0.0, 1.0) * (right - left);
+    }
+
+    double yFor(double watts) =>
+        bottom - (watts / scaleMax).clamp(0.0, 1.0) * (bottom - top);
+
+    // Head value: after the last packet the 2 s mean sinks to zero,
+    // so a data pause or disconnect lets the line settle flat.
+    var headWatts = samples.isEmpty ? 0.0 : samples.last.watts;
+    if (samples.isNotEmpty) {
+      final ageSeconds = (now - samples.last.at).inMicroseconds / 1000000;
+      if (ageSeconds > 0) {
+        headWatts *= (1 - ageSeconds / 2).clamp(0.0, 1.0);
+      }
+    }
+
+    final points = <Offset>[
+      Offset(left, yFor(samples.isEmpty ? 0 : samples.first.watts)),
+      for (final s in samples)
+        if (now - s.at <= _window) Offset(xFor(s.at), yFor(s.watts)),
+      Offset(right, yFor(headWatts)),
+    ];
+
+    final path = Path()..moveTo(points.first.dx, points.first.dy);
+    for (var i = 0; i < points.length - 1; i++) {
+      final p0 = points[math.max(0, i - 1)];
+      final p1 = points[i];
+      final p2 = points[i + 1];
+      final p3 = points[math.min(points.length - 1, i + 2)];
+      // Catmull-Rom segment as cubic Bezier: a flowing streamer,
+      // not a polyline.
+      path.cubicTo(
+        p1.dx + (p2.dx - p0.dx) / 6,
+        p1.dy + (p2.dy - p0.dy) / 6,
+        p2.dx - (p3.dx - p1.dx) / 6,
+        p2.dy - (p3.dy - p1.dy) / 6,
+        p2.dx,
+        p2.dy,
+      );
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = _orange
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    final head = Offset(right, yFor(headWatts));
+    if (pulseActive) {
+      canvas.drawCircle(
+        head,
+        5 + 14 * pingPhase,
+        Paint()
+          ..color = _orange.withValues(alpha: (1 - pingPhase) * 0.55)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+    canvas.drawCircle(head, 5, Paint()..color = _orange);
+
+    final label = TextPainter(
+      text: TextSpan(
+        text: '${headWatts.round()} W',
+        style: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFFFFB37A),
+          fontFeatures: [FontFeature.tabularFigures()],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final labelX = (head.dx - label.width - 2).clamp(
+      left,
+      size.width - label.width,
+    );
+    final labelY = (head.dy - label.height - 8).clamp(0.0, size.height);
+    label.paint(canvas, Offset(labelX, labelY));
+    label.dispose();
+  }
+
+  @override
+  bool shouldRepaint(covariant _PowerLinePainter old) => true;
 }
 
 /// Bottom data panel: power / cadence / speed on top, distance / time

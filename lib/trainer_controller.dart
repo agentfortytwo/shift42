@@ -8,6 +8,7 @@ import 'package:universal_ble/universal_ble.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ftms.dart';
+import 'power_line.dart';
 import 'virtual_speed.dart' as vspeed;
 
 enum RideMode { gears, erg }
@@ -223,6 +224,31 @@ class TrainerController extends ChangeNotifier {
   // --- Live data ---
   double? powerWatts;
   double? cadenceRpm;
+
+  /// Smoothed (2 s mean) power history of the last minute for the
+  /// power line under the gear number. Fed on the monotonic clock;
+  /// on disconnect the line runs out to the left and goes flat.
+  final PowerHistory _powerHistory = PowerHistory();
+
+  List<PowerSample> get powerSamples => _powerHistory.samples;
+  double get smoothedPowerWatts => _powerHistory.currentWatts;
+  double get powerScaleMaxWatts => _powerHistory.scaleMaxAt(_elapsed());
+  Duration get elapsedNow => _elapsed();
+  bool get isRideTimerRunning => _rideTimerStartedElapsed != null;
+
+  /// The power line's dot pings while the rider pedals and the ride
+  /// timer runs.
+  bool get powerPulseActive =>
+      connected && (powerWatts ?? 0) > 0 && isRideTimerRunning;
+
+  /// Test hook: feeds one power reading like a trainer packet would.
+  @visibleForTesting
+  void debugSimulatePower(double watts) {
+    powerWatts = watts;
+    _powerHistory.add(_elapsed(), watts);
+    if (connected && watts > 0) _startRideTimer();
+    notifyListeners();
+  }
 
   /// Flywheel speed reported by the trainer (not displayed; it does
   /// not react to virtual gear changes with a single-sprocket cog).
@@ -661,6 +687,7 @@ class TrainerController extends ChangeNotifier {
     _controlPoint = null;
     deviceName = null;
     deviceId = null;
+    if (powerWatts != null) _powerHistory.add(_elapsed(), 0);
     powerWatts = null;
     cadenceRpm = null;
     speedKmh = null;
@@ -890,7 +917,10 @@ class TrainerController extends ChangeNotifier {
 
   void _onIndoorBikeData(Uint8List data) {
     final parsed = parseIndoorBikeData(data);
-    if (parsed.powerWatts != null) powerWatts = parsed.powerWatts!.toDouble();
+    if (parsed.powerWatts != null) {
+      powerWatts = parsed.powerWatts!.toDouble();
+      _powerHistory.add(_elapsed(), powerWatts!);
+    }
     if (parsed.cadenceRpm != null) cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh != null) speedKmh = parsed.speedKmh;
     if (connected && (powerWatts ?? 0) > 0) _startRideTimer();
